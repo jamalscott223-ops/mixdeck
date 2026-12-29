@@ -48,6 +48,92 @@ final class QueueTests: XCTestCase {
         q.clearUpcomingDJ()
         XCTAssertEqual(q.items.map(\.songID), ["a", "b"])
     }
+
+    func testEmptyQueue() {
+        var rng = SeededRNG(state: 1)
+        var q = PlayQueue()
+        q.repeatMode = .all
+        XCTAssertNil(q.advance(automatic: true))
+        XCTAssertNil(q.advance(automatic: false))
+        XCTAssertNil(q.goBack())
+        XCTAssertNil(q.jump(to: UUID()))
+        q.shuffleUpNext(using: &rng)
+        q.moveUpNext(from: IndexSet(integer: 0), to: 1)
+        q.remove([UUID()])
+        q.clearUpNext()
+        q.play([])
+        XCTAssertTrue(q.items.isEmpty)
+        XCTAssertNil(q.current)
+        q.append(songIDs: ["a", "b"])
+        XCTAssertEqual(q.current?.songID, "a", "The first song added becomes the current one")
+        XCTAssertEqual(q.upNext.map(\.songID), ["b"])
+        var other = PlayQueue()
+        other.playNext(["x", "y"])
+        XCTAssertEqual(other.current?.songID, "x")
+    }
+
+    func testOneSong() {
+        var rng = SeededRNG(state: 2)
+        var q = PlayQueue()
+        q.play(["a"])
+        let before = q
+        q.shuffleUpNext(using: &rng)
+        q.moveUpNext(from: IndexSet(integer: 0), to: 5)
+        q.remove(Set(q.items.map(\.id)))
+        q.clearUpNext()
+        XCTAssertEqual(q, before)
+        XCTAssertNil(q.goBack())
+        XCTAssertNil(q.advance(automatic: true))
+        XCTAssertEqual(q.current?.songID, "a", "Reaching the end leaves the last song in place")
+        q.repeatMode = .all
+        XCTAssertEqual(q.advance(automatic: true)?.songID, "a")
+        XCTAssertEqual(q.advance(automatic: false)?.songID, "a")
+        q.repeatMode = .one
+        XCTAssertEqual(q.advance(automatic: true)?.songID, "a")
+        XCTAssertNil(q.advance(automatic: false))
+    }
+
+    func testEditingAtTheEnds() {
+        var q = PlayQueue()
+        q.play(["a", "b", "c"], startingAt: 99)
+        XCTAssertEqual(q.current?.songID, "c", "A start past the end uses the last song")
+        q.playNext(["d", "e"])
+        XCTAssertEqual(q.upNext.map(\.songID), ["d", "e"])
+        q.moveUpNext(from: IndexSet([0, 1]), to: 2)
+        XCTAssertEqual(q.upNext.map(\.songID), ["d", "e"])
+        q.moveUpNext(from: IndexSet(integer: 0), to: 2)
+        XCTAssertEqual(q.upNext.map(\.songID), ["e", "d"])
+        q.remove([q.items[0].id])
+        XCTAssertEqual(q.current?.songID, "c", "Removing an earlier song must not change the current one")
+        XCTAssertEqual(q.goBack()?.songID, "b")
+        q.remove([q.items[3].id])
+        XCTAssertEqual(q.items.map(\.songID), ["b", "c", "e"])
+        q.play(["a", "b"], startingAt: -4)
+        XCTAssertEqual(q.current?.songID, "a")
+    }
+
+    func testShuffleOnlyTouchesWhatIsNext() {
+        var rng = SeededRNG(state: 3)
+        var q = PlayQueue()
+        let ids = (0..<50).map { "s\($0)" }
+        q.play(ids, startingAt: 10)
+        q.shuffleUpNext(using: &rng)
+        XCTAssertEqual(q.items.prefix(11).map(\.songID), Array(ids.prefix(11)))
+        XCTAssertNotEqual(q.items.map(\.songID), ids)
+        XCTAssertEqual(Set(q.items.map(\.songID)), Set(ids))
+        XCTAssertEqual(q.items.count, 50)
+    }
+
+    func testSameSongTwiceKeepsItsPlace() {
+        var q = PlayQueue()
+        q.play(["a", "b", "a", "b"])
+        XCTAssertEqual(q.jump(to: q.items[2].id)?.songID, "a")
+        XCTAssertEqual(q.upNext.map(\.songID), ["b"])
+        q.drop(songID: "a")
+        XCTAssertEqual(q.items.count, 4, "The current song and earlier ones stay")
+        q.drop(songID: "b")
+        XCTAssertEqual(q.items.map(\.songID), ["a", "b", "a"])
+    }
 }
 
 final class PlannerTests: XCTestCase {
@@ -94,6 +180,106 @@ final class PlannerTests: XCTestCase {
         let artists = ids.map { id in songs.first { $0.id == id }!.artist }
         for (a, b) in zip(artists, artists.dropFirst()) { XCTAssertFalse(a == "Same" && b == "Same") }
     }
+
+    /// The songs planned for each section.
+    private func planned(_ sections: [DJSection], _ songs: [Song], avoiding: Set<String> = [], taste: Taste = Taste(), seed: UInt64) -> [[Song]] {
+        var rng = SeededRNG(state: seed)
+        let byID = Dictionary(songs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let blocks = DJPlanner.plan(sections: sections, songs: songs, avoiding: avoiding, taste: taste, using: &rng)
+        return blocks.map { block in block.items.compactMap { byID[$0.songID] } }
+    }
+
+    func testNoArtistTwiceInARowAcrossTheSet() {
+        let songs = (0..<12).map { song($0, artist: $0 % 3 == 0 ? "X" : $0 % 3 == 1 ? "Y feat. X" : "Z, Y") }
+        for seed in 1...30 {
+            let artists = planned([DJSection(name: "1", minutes: 20), DJSection(name: "2", minutes: 20)], songs, seed: UInt64(seed)).flatMap { $0 }.map(\.artist)
+            XCTAssertEqual(artists.count, 12)
+            for (a, b) in zip(artists, artists.dropFirst()) { XCTAssertNotEqual(a, b) }
+        }
+    }
+
+    func testFollowsTheFamiliarShare() {
+        let songs = (0..<60).map { song($0, plays: $0 < 30 ? 3 : 0) }
+        for (share, seed) in zip([0.25, 0.5, 0.75], 1...3) {
+            let picked = planned([DJSection(name: "S", minutes: 40, familiarity: share)], songs, seed: UInt64(seed))[0]
+            let familiar = picked.filter { DJPlanner.isFamiliar($0) }.count
+            XCTAssertEqual(Double(familiar), Double(picked.count) * share, accuracy: 1)
+        }
+    }
+
+    func testCalmSectionStaysCalmWhateverTheTaste() {
+        var taste = Taste()
+        var songs: [Song] = []
+        for i in 0..<30 {
+            var s = song(i, artist: i < 15 ? "Calm \(i)" : "Loud \(i)", energy: i < 15 ? 1 : 5, plays: 5, genre: i < 15 ? "ambient" : "metal")
+            if i >= 15 { s.liked = true; s.taste = 3; for _ in 0..<5 { taste.learn(s, more: true) } }
+            songs.append(s)
+        }
+        let picked = planned([DJSection(name: "Cooldown", minutes: 20, energy: 1)], songs, taste: taste, seed: 7)[0]
+        XCTAssertEqual(picked.map(\.energy), Array(repeating: 1, count: 6))
+    }
+
+    func testSmallLibraryIsSharedBetweenSections() {
+        var rng = SeededRNG(state: 8)
+        let songs = (0..<10).map { song($0) }
+        let plan = DJPlanner.plan(sections: DJSection.starters, songs: songs, using: &rng)
+        XCTAssertTrue(plan.allSatisfy { !$0.items.isEmpty && $0.isShort })
+        XCTAssertEqual(Set(plan.flatMap(\.items).map(\.songID)).count, 10, "Every song is used once")
+        XCTAssertEqual(plan.flatMap(\.items).count, 10)
+
+        XCTAssertEqual(DJPlanner.plan(sections: DJSection.starters, songs: [song(1)], using: &rng).flatMap(\.items).count, 1)
+        let none = DJPlanner.plan(sections: DJSection.starters, songs: [], using: &rng)
+        XCTAssertEqual(none.count, 5)
+        XCTAssertTrue(none.allSatisfy { $0.items.isEmpty && $0.isShort })
+        XCTAssertTrue(DJPlanner.plan(sections: [], songs: songs, using: &rng).isEmpty)
+    }
+
+    func testMissingDetailsStillMakeASet() {
+        // No genre, energy or length is known for anything yet.
+        let songs = (0..<30).map { Song(id: "id\($0)", title: "T\($0)", artist: "") }
+        XCTAssertEqual(planned([DJSection(name: "House", minutes: 21, genre: "house")], songs, seed: 9)[0].count, 6)
+        // Once some genres are known, the section's genre counts again.
+        let mixed = songs + [song(50, genre: "Deep House")]
+        XCTAssertEqual(planned([DJSection(name: "House", minutes: 21, genre: "house")], mixed, seed: 9)[0].map(\.id), ["id50"])
+    }
+
+    func testTwoUploadsOfOneSongCountOnce() {
+        var songs = (0..<4).map { song($0) }
+        songs += [Song(id: "video", title: "Blue (Official Video)", artist: "Band", duration: 200), Song(id: "audio", title: "Blue", artist: "band", duration: 201)]
+        let ids = planned([DJSection(name: "S", minutes: 60)], songs, seed: 10)[0].map(\.id)
+        XCTAssertEqual(ids.count, 5)
+        XCTAssertFalse(ids.contains("video") && ids.contains("audio"))
+        let without = planned([DJSection(name: "S", minutes: 60)], songs, avoiding: ["video"], seed: 10)[0].map(\.id)
+        XCTAssertFalse(without.contains("audio"), "The other upload of a queued song is left out too")
+    }
+
+    func testLongMixDoesNotSwallowAShortSection() {
+        var mix = song(99)
+        mix.duration = 3600
+        mix.liked = true
+        var stream = song(98)
+        stream.duration = 0
+        let picked = planned([DJSection(name: "S", minutes: 15)], (0..<20).map { song($0) } + [mix], seed: 11)[0]
+        XCTAssertFalse(picked.contains { $0.id == "id99" })
+        XCTAssertEqual(stream.plannedDuration, 210, "A live stream has no length, so it must not count as 0 seconds")
+    }
+
+    func testSkipsAreWeighedAgainstPlays() {
+        var favourite = song(1, plays: 40), disliked = song(2, plays: 2)
+        favourite.skipCount = 3
+        disliked.skipCount = 6
+        for seed in 1...20 {
+            let first = planned([DJSection(name: "S", minutes: 3, familiarity: 1)], [favourite, disliked], seed: UInt64(seed))[0]
+            XCTAssertEqual(first.map(\.id), ["id1"])
+        }
+    }
+
+    func testRecentlyPlayedSongsWait() {
+        var songs = (0..<20).map { song($0) }
+        for i in 0..<10 { songs[i].lastPlayed = Date().addingTimeInterval(-600) }
+        let picked = planned([DJSection(name: "S", minutes: 30)], songs, seed: 12)[0]
+        XCTAssertTrue(picked.allSatisfy { $0.lastPlayed == nil })
+    }
 }
 
 final class LinkTests: XCTestCase {
@@ -108,6 +294,7 @@ final class LinkTests: XCTestCase {
         XCTAssertEqual(ImportLink.parse("https://feelthemusi.com/playlist/nck0f"), .unsupported(.musi))
         XCTAssertEqual(ImportLink.parse("https://music.apple.com/us/playlist/x/pl.abc"), .unsupported(.appleMusic))
         XCTAssertEqual(ImportLink.parse("https://open.spotify.com/track/abc"), .unsupported(.spotifyOther))
+        XCTAssertEqual(ImportLink.parse("My list (https://www.youtube.com/playlist?list=PLabc)."), .youtubePlaylist("PLabc"))
         if case .shortLink = ImportLink.parse("https://spotify.link/abc") {} else { XCTFail() }
     }
 
@@ -146,5 +333,257 @@ final class MatcherTests: XCTestCase {
         let list = TextList.parse("1. Drake - God's Plan\n\n2) SZA – Snooze\n99 Problems\n3:45\n")
         XCTAssertEqual(list.map(\.title), ["God's Plan", "Snooze", "99 Problems"])
         XCTAssertEqual(list.map(\.artist), ["Drake", "SZA", ""])
+    }
+
+    func testWords() {
+        let text = "Don't Stop-Me_Now (99) [HD]"
+        XCTAssertEqual(Matcher.words(text), ["dont", "stop", "me", "now", "99", "hd"])
+        XCTAssertEqual(Matcher.words(text + " É"), ["dont", "stop", "me", "now", "99", "hd", "e"], "Accented text is split the same way")
+        XCTAssertEqual(Matcher.words("Don’t"), ["dont"])
+        XCTAssertFalse(Matcher.words("夜に駆ける").isEmpty)
+        XCTAssertEqual(Matcher.words("?!"), [])
+    }
+
+    func testKnownSongs() {
+        var songs = [
+            Song(id: "live", title: "Blinding Lights (Live)", artist: "The Weeknd", duration: 200),
+            Song(id: "first", title: "Blinding Lights", artist: "The Weeknd", duration: 200),
+            Song(id: "second", title: "Blinding Lights", artist: "The Weeknd", duration: 200),
+            Song(id: "other", title: "Starboy", artist: "The Weeknd", duration: 200),
+        ]
+        XCTAssertEqual(Matcher.known(track, in: songs)?.id, "first", "The earlier of two equal songs")
+        songs[1].unplayable = true
+        XCTAssertEqual(Matcher.known(track, in: songs)?.id, "second", "A changed library is read again")
+        songs[2].title = "Something Else"
+        XCTAssertNil(Matcher.known(track, in: songs))
+        XCTAssertNil(Matcher.known(track, in: []))
+        XCTAssertNil(Matcher.known(ImportedTrack(title: "?", artist: "The Weeknd"), in: songs))
+    }
+
+    /// The quick lookup must choose exactly what comparing every song would.
+    func testKnownSongsAgreeWithScoringAll() {
+        var rng = SeededRNG(state: 6)
+        let words = ["love", "night", "blue", "fire", "the", "you", "remix", "live", "café"]
+        func title() -> String { (0..<Int.random(in: 1...4, using: &rng)).map { _ in words.randomElement(using: &rng)! }.joined(separator: " ") }
+        var songs: [Song] = []
+        for i in 0..<300 { songs.append(Song(id: "\(i)", title: title(), artist: ["Ann", "Bob"][i % 2], duration: Double(180 + i % 5 * 10))) }
+        for i in 0..<200 {
+            let track = ImportedTrack(title: title(), artist: i % 3 == 0 ? "" : "Ann", duration: 190)
+            var best: Song?
+            var bestScore = 0.0
+            for s in songs {
+                let score = Matcher.score(track, VideoCandidate(id: s.id, title: s.title, channel: s.artist, duration: s.duration))
+                if score >= 0.85, score > bestScore { best = s; bestScore = score }
+            }
+            XCTAssertEqual(Matcher.known(track, in: songs)?.id, best?.id, track.title)
+        }
+    }
+}
+
+final class SavedDataTests: XCTestCase {
+    private func fullSong() -> Song {
+        var s = Song(id: "a", title: "One", artist: "Band", duration: 200, genre: "house", energy: 4)
+        s.liked = true
+        s.playCount = 3
+        s.skipCount = 1
+        s.lastPlayed = Date(timeIntervalSinceReferenceDate: 1000)
+        s.unplayable = true
+        s.taste = 2
+        s.lyricsOffset = 1.5
+        return s
+    }
+
+    private func roundTrip<T: Codable>(_ value: T) throws -> T { try JSONDecoder().decode(T.self, from: JSONEncoder().encode(value)) }
+
+    /// Fails when a stored property is missing from `CodingKeys`, which would quietly stop saving it.
+    private func assertSavesEverything<T: Encodable>(_ value: T, file: StaticString = #filePath, line: UInt = #line) throws {
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any]
+        let saved = Set((json ?? [:]).keys), stored = Set(Mirror(reflecting: value).children.compactMap { $0.label })
+        XCTAssertEqual(saved, stored, "\(T.self)", file: file, line: line)
+    }
+
+    func testEveryFieldIsSavedAndRead() throws {
+        let song = fullSong()
+        let list = Playlist(name: "Mix", songIDs: ["a", "b"], source: "Spotify", sourceURL: URL(string: "https://example.com"))
+        let section = DJSection(name: "S", isOn: false, minutes: 35, energy: 5, genre: "house", familiarity: 0.25)
+        let smart = SmartPlaylist(name: "P", order: .neverPlayed, genre: "pop", minEnergy: 2, maxEnergy: 4, likedOnly: true, limit: 7)
+        let taste = Taste(artists: ["band": 0.5], genres: ["house": -0.5])
+        var queue = PlayQueue()
+        queue.play(["a", "b", "c"], startingAt: 1)
+        queue.append([QueueItem(songID: "d", djSection: section.id)])
+        queue.repeatMode = .all
+        XCTAssertEqual(try roundTrip(song), song)
+        XCTAssertEqual(try roundTrip(list), list)
+        XCTAssertEqual(try roundTrip(section), section)
+        XCTAssertEqual(try roundTrip(smart), smart)
+        XCTAssertEqual(try roundTrip(taste), taste)
+        XCTAssertEqual(try roundTrip(queue), queue)
+        try assertSavesEverything(song)
+        try assertSavesEverything(list)
+        try assertSavesEverything(section)
+        try assertSavesEverything(smart)
+        try assertSavesEverything(taste)
+        try assertSavesEverything(queue)
+        try assertSavesEverything(Snapshot())
+    }
+
+    private func read(_ json: String) throws -> Snapshot { try JSONDecoder().decode(Snapshot.self, from: Data(json.utf8)) }
+
+    func testOldFileWithFewFields() throws {
+        let s = try read(#"{"songs":{"a":{"id":"a","title":"One"}},"library":["a","a"],"playlists":[{"name":"Mix","songIDs":["a"]}]}"#)
+        XCTAssertEqual(s.songs["a"]?.title, "One")
+        XCTAssertEqual(s.songs["a"]?.artist, "")
+        XCTAssertEqual(s.songs["a"]?.liked, false)
+        XCTAssertEqual(s.library, ["a"], "A song is in the library once")
+        XCTAssertEqual(s.playlists.map(\.songIDs), [["a"]])
+        XCTAssertEqual(s.sections.count, DJSection.starters.count)
+        XCTAssertNil(s.queue.current)
+    }
+
+    func testDamagedPartsAreLeftOut() throws {
+        let s = try read(#"""
+        {"version":"x","songs":{"a":{"id":"a","title":"One","energy":"loud","taste":99,"playCount":-4},"b":{"title":"No id"},"c":7},"library":["a",5,"b"],
+         "playlists":[{"name":"Mix","songIDs":["a",null,"b"]},"nonsense"],"smart":[{"name":"P","order":"someday","limit":-1}],"sections":[],
+         "queue":{"items":[{"id":"00000000-0000-0000-0000-000000000001","songID":"a"},{"songID":3}],"index":9,"repeatMode":"backwards"},
+         "taste":{"artists":{"band":0.5,"x":"y"}},"plays":{},"history":["a"]}
+        """#)
+        XCTAssertEqual(Array(s.songs.keys), ["a"])
+        XCTAssertNil(s.songs["a"]?.energy)
+        XCTAssertEqual(s.songs["a"]?.taste, 3)
+        XCTAssertEqual(s.songs["a"]?.playCount, 0)
+        XCTAssertEqual(s.library, ["a", "b"])
+        XCTAssertEqual(s.playlists.map(\.songIDs), [["a", "b"]])
+        XCTAssertEqual(s.smart.map(\.order), [.recentlyAdded])
+        XCTAssertEqual(s.smart.first?.songs(from: Array(s.songs.values)).count, 1)
+        XCTAssertTrue(s.sections.isEmpty, "Removing every section is a choice, not damage")
+        XCTAssertEqual(s.queue.current?.songID, "a")
+        XCTAssertEqual(s.queue.repeatMode, .off)
+        XCTAssertEqual(s.taste.artists, ["band": 0.5])
+        XCTAssertTrue(s.plays.isEmpty)
+        XCTAssertEqual(s.history, ["a"])
+    }
+
+    func testOtherFilesAreRefused() {
+        for text in ["{}", "[]", "7", #"{"name":"something else"}"#, "not json"] { XCTAssertThrowsError(try read(text), text) }
+    }
+
+    @MainActor
+    private func makeFile(_ text: String) throws -> URL {
+        let folder = URL.temporaryDirectory.appending(path: "core-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appending(path: "library.json")
+        try Data(text.utf8).write(to: file)
+        return file
+    }
+
+    @MainActor
+    private func copies(of file: URL, _ kind: String) throws -> [URL] {
+        let all = try FileManager.default.contentsOfDirectory(at: file.deletingLastPathComponent(), includingPropertiesForKeys: nil)
+        return all.filter { $0.lastPathComponent.hasPrefix("library-\(kind)-") }
+    }
+
+    @MainActor
+    func testACopyIsKeptBeforeSavingOverAnImperfectFile() throws {
+        let damaged = #"{"songs":{"a":{"id":"a","title":"One"},"b":7},"library":["a","b"]}"#
+        let file = try makeFile(damaged)
+        let library = Library(file: file)
+        XCTAssertFalse(library.loadProblem)
+        XCTAssertTrue(library.loadDamage)
+        XCTAssertEqual(library.librarySongs.map(\.id), ["a"])
+        library.saveNow()
+        let kept = try copies(of: file, "damaged")
+        XCTAssertEqual(kept.count, 1)
+        XCTAssertEqual(try String(contentsOf: kept[0], encoding: .utf8), damaged)
+        XCTAssertFalse(Library(file: file).loadDamage, "The saved file is whole again")
+
+        let newer = try makeFile(#"{"version":9,"songs":{"a":{"id":"a","title":"One","mood":"happy"}},"library":["a"],"stations":[1]}"#)
+        let opened = Library(file: newer)
+        XCTAssertFalse(opened.loadProblem || opened.loadDamage)
+        XCTAssertEqual(opened.librarySongs.map(\.title), ["One"])
+        XCTAssertEqual(try copies(of: newer, "newer").count, 1)
+    }
+
+    @MainActor
+    func testRestoreRefusesFilesThatWouldEmptyTheLibrary() throws {
+        let library = Library(file: try makeFile(#"{"songs":{"a":{"id":"a","title":"One"}},"library":["a"]}"#))
+        for text in ["{}", #"{"songs":"other"}"#] {
+            let other = try makeFile(text)
+            XCTAssertThrowsError(try library.restore(from: other))
+        }
+        XCTAssertEqual(library.librarySongs.map(\.id), ["a"])
+    }
+
+    @MainActor
+    func testLibraryListsFollowChanges() throws {
+        let library = Library(file: try makeFile(#"{"songs":{"a":{"id":"a","title":"One"},"b":{"id":"b","title":"Two"}},"library":["a"]}"#))
+        XCTAssertEqual(library.librarySongs.map(\.id), ["a"])
+        XCTAssertFalse(library.isSaved("b"))
+        library.save(["b", "b", "a"])
+        XCTAssertEqual(library.librarySongs.map(\.id), ["b", "a"])
+        XCTAssertTrue(library.isSaved("b"))
+        library.edit("b") { $0.title = "New" }
+        XCTAssertEqual(library.librarySongs.first?.title, "New")
+        library.unsave(["b"])
+        XCTAssertEqual(library.librarySongs.map(\.id), ["a"])
+        XCTAssertFalse(library.isSaved("b"))
+    }
+}
+
+/// Generous limits, because the build machine is slow. Work that grows with the square of the library still misses them by far.
+final class LargeLibraryTests: XCTestCase {
+    private func library() -> [Song] {
+        let words = ["love", "night", "blue", "fire", "you", "dance", "river", "gold", "rain", "home"]
+        let genres = ["house", "pop", "jazz", "metal", "rap"]
+        return (0..<10_000).map { i -> Song in
+            let title = "\(words[i % 10]) \(words[i / 10 % 10]) \(words[i / 100 % 10]) number\(i)"
+            var s = Song(id: "id\(i)", title: title, artist: "Artist \(i % 900)", duration: Double(150 + i % 120), genre: genres[i % 5], energy: i % 5 + 1)
+            s.playCount = i % 4
+            return s
+        }
+    }
+
+    private func seconds(_ work: () throws -> Void) rethrows -> Double {
+        let start = Date()
+        try work()
+        return Date().timeIntervalSince(start)
+    }
+
+    func testPlanning() {
+        var rng = SeededRNG(state: 1)
+        let songs = library(), sections = DJSection.starters
+        var plan: [PlannedBlock] = []
+        XCTAssertLessThan(seconds { plan = DJPlanner.plan(sections: sections, songs: songs, avoiding: ["id1", "id2"], using: &rng) }, 15)
+        let ids = plan.flatMap(\.items).map(\.songID)
+        XCTAssertGreaterThan(ids.count, 20)
+        XCTAssertEqual(Set(ids).count, ids.count)
+        XCTAssertFalse(plan.contains { $0.isShort })
+    }
+
+    func testMatchingAnImport() {
+        let songs = library()
+        var found = 0
+        let time = seconds {
+            for i in 0..<500 {
+                let s = songs[i * 20]
+                if Matcher.known(ImportedTrack(title: s.title, artist: s.artist, duration: s.duration), in: songs)?.id == s.id { found += 1 }
+            }
+        }
+        XCTAssertEqual(found, 500)
+        XCTAssertLessThan(time, 30)
+    }
+
+    func testSavingAndOpening() throws {
+        var data = Snapshot()
+        let songs = library()
+        for s in songs { data.songs[s.id] = s }
+        data.library = songs.map(\.id)
+        data.playlists = (0..<100).map { n in Playlist(name: "List \(n)", songIDs: (0..<200).map { "id\(n * 50 + $0)" }) }
+        data.plays = (0..<20_000).map { PlayEvent(songID: "id\($0 % 10_000)", date: Date(), seconds: 200) }
+        var opened = Snapshot()
+        let time = try seconds { opened = try JSONDecoder().decode(Snapshot.self, from: JSONEncoder().encode(data)) }
+        XCTAssertEqual(opened.songs.count, 10_000)
+        XCTAssertEqual(opened.playlists.count, 100)
+        XCTAssertEqual(opened.plays.count, 20_000)
+        XCTAssertLessThan(time, 30)
     }
 }

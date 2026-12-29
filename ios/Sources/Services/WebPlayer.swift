@@ -25,6 +25,8 @@ final class WebPlayer: NSObject {
     /// YouTube's script could not be loaded, so the page has to be loaded again.
     @ObservationIgnored private var pageFailed = false
     @ObservationIgnored private var watchdog: Task<Void, Never>?
+    /// Where the user just jumped to. Reports from before the jump are ignored, so the scrubber doesn't snap back.
+    @ObservationIgnored private var jump: (to: Double, until: Date)?
 
     var isPlaying: Bool { status == .playing || status == .loading }
 
@@ -55,11 +57,15 @@ final class WebPlayer: NSObject {
         webView.loadHTMLString(Self.page, baseURL: Self.base)
     }
 
+    fileprivate static func isSafe(_ id: String) -> Bool {
+        !id.isEmpty && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+    }
+
     // MARK: Controls
 
     func load(_ id: String, at start: Double = 0, autoplay: Bool = true) {
         // The ID goes into a script, so nothing but YouTube's own characters may pass.
-        guard !id.isEmpty, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else {
+        guard Self.isSafe(id) else {
             videoID = nil
             status = .failed("This song’s YouTube link is damaged.")
             return
@@ -69,6 +75,7 @@ final class WebPlayer: NSObject {
         position = start
         duration = 0
         needsTap = false
+        jump = nil
         status = autoplay ? .loading : .paused
         run("\(autoplay ? "loadVideoById" : "cueVideoById")({videoId:'\(id)',startSeconds:\(start)})")
         if autoplay { startWatchdog() } else { watchdog?.cancel() }
@@ -80,9 +87,13 @@ final class WebPlayer: NSObject {
         status = .loading
         startWatchdog()
     }
-    func pause() { watchdog?.cancel(); run("pauseVideo()"); if isPlaying { status = .paused } }
-    func seek(to seconds: Double) { position = seconds; run("seekTo(\(seconds),true)") }
-    func stop() { watchdog?.cancel(); run("stopVideo()"); videoID = nil; status = .idle; position = 0; duration = 0 }
+    func pause() { watchdog?.cancel(); run("pauseVideo()"); needsTap = false; if isPlaying { status = .paused } }
+    func seek(to seconds: Double) {
+        position = seconds
+        jump = (to: seconds, until: Date().addingTimeInterval(1.5))
+        run("seekTo(\(seconds),true)")
+    }
+    func stop() { watchdog?.cancel(); run("stopVideo()"); needsTap = false; videoID = nil; status = .idle; position = 0; duration = 0 }
 
     private func run(_ call: String) {
         guard ready else { return }   // the page picks up the current state once it is ready
@@ -115,11 +126,12 @@ final class WebPlayer: NSObject {
             watchdog?.cancel()
             if videoID != nil { status = .failed("Couldn’t reach YouTube.") }
         case "time":
+            if let jump, Date() < jump.until, abs(value - jump.to) > 3 { return }
             position = value
             onTime(value)
             if let d = body["duration"] as? Double, d > 0, d != duration, let id = videoID { duration = d; onDuration(id, d) }
         case "blocked":
-            needsTap = true
+            if isPlaying { needsTap = true }
         case "state":
             switch Int(value) {
             case 1: watchdog?.cancel(); needsTap = false; status = .playing
@@ -196,6 +208,7 @@ final class PlaylistReader: NSObject, WKScriptMessageHandler {
     static func videoIDs(in list: String) async throws -> [String] { try await PlaylistReader().read(list) }
 
     private func read(_ list: String) async throws -> [String] {
+        guard WebPlayer.isSafe(list) else { throw AppError.invalidLink }   // it goes into a script
         let html = """
         <!DOCTYPE html><html><body><div id="p"></div><script>
         var sent = false, send = function(v) { if (!sent) { sent = true; webkit.messageHandlers.list.postMessage(v); } };

@@ -6,6 +6,8 @@ struct PlayQueue: Codable, Equatable {
     private(set) var index: Int?
     var repeatMode: RepeatMode = .off
 
+    enum CodingKeys: String, CodingKey { case items, index, repeatMode }
+
     var current: QueueItem? { index.flatMap { items.indices.contains($0) ? items[$0] : nil } }
     var upNext: [QueueItem] { index.map { Array(items.dropFirst($0 + 1)) } ?? items }
 
@@ -79,6 +81,17 @@ struct PlayQueue: Codable, Equatable {
     mutating func clearUpcomingDJ() { remove(Set(upNext.filter { $0.djSection != nil }.map(\.id))) }
 
     mutating func drop(songID: String) { remove(Set(upNext.filter { $0.songID == songID }.map(\.id))) }
+}
+
+extension PlayQueue {
+    /// Tolerant, like the other saved types. The position is kept inside the list.
+    init(from decoder: Decoder) throws {
+        let r = try SafeReader(decoder, CodingKeys.self)
+        items = r.list(.items) ?? []
+        let saved: Int = r.value(.index, or: 0)
+        index = items.isEmpty ? nil : min(max(0, saved), items.count - 1)
+        repeatMode = r.value(.repeatMode, or: .off)
+    }
 }
 
 extension Array {

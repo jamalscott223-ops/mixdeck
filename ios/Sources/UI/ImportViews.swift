@@ -1,3 +1,4 @@
+import Accessibility
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -14,75 +15,124 @@ private extension AppModel {
     }
 }
 
+private func announce(_ text: String) { AccessibilityNotification.Announcement(text).post() }
+
 // MARK: - Paste a link
 
 struct ImportView: View {
-    enum Phase: Equatable { case idle, loading, failed(AppError) }
+    enum Phase: Equatable { case idle, loading(done: Int, total: Int), failed(AppError) }
     @Environment(AppModel.self) private var app
     @Environment(Library.self) private var library
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var text = ""
+    /// The text of the last attempt, so its error stays until the user changes the link.
+    @State private var tried = ""
     @State private var phase = Phase.idle
     @State private var task: Task<Void, Never>?
     @State private var showsList = false
     @State private var list = ""
+    @State private var discarding: ImportJob?
+    @State private var hasSpotify = false
+    @FocusState private var isTyping: Bool
 
     var body: some View {
         ScrollViewReader { scroll in
             Form {
                 linkSection
-                statusSection { showsList = true; withAnimation { scroll.scrollTo("songList", anchor: .top) } }
+                problemSection { openList(scroll) }
                 unfinished
                 songList
                 supported
             }
+            .scrollDismissesKeyboard(.interactively)
         }
         .navigationTitle("Import Playlist")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear(perform: takeIncoming)
+        .onAppear(perform: appeared)
         .onChange(of: app.incomingLink?.text) { takeIncoming() }
-        .onChange(of: text) { if case .failed = phase { phase = .idle } }
-    }
-
-    private var linkSection: some View {
-        Section {
-            TextField("Paste a playlist link", text: $text)
-                .font(.title3)
-                .padding(.vertical, 10)
-                .keyboardType(.URL)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.go)
-                .onSubmit(start)
-                .disabled(phase == .loading)
-                .accessibilityIdentifier("importField")
-            PasteButton(supportedContentTypes: [.url, .plainText], payloadAction: paste)
-                .buttonBorderShape(.roundedRectangle)
-                .disabled(phase == .loading)
-            Button("Import", action: start)
-                .buttonStyle(BigButtonStyle())
-                .disabled(phase == .loading || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityIdentifier("importButton")
-                .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
-        } footer: {
-            Text("In the other app, open the playlist, tap Share, then Copy Link.")
+        .onChange(of: text) { if text != tried, case .failed = phase { phase = .idle } }
+        .alert("Delete this import?", isPresented: isPresent($discarding), presenting: discarding) { job in
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) { MatchRunner.pause(job.id); library.deleteJob(job.id) }
+        } message: { _ in
+            Text("The matches found so far will be lost. Playlists you already added stay.")
         }
     }
 
-    @ViewBuilder private func statusSection(openList: @escaping () -> Void) -> some View {
-        switch phase {
-        case .idle: EmptyView()
-        case .loading:
-            Section {
-                HStack(spacing: 12) {
-                    ProgressView()
-                    Text("Reading the playlist")
-                    Spacer()
-                    Button("Cancel") { task?.cancel(); phase = .idle }.buttonStyle(.borderless)
+    // MARK: Link
+
+    private var linkSection: some View {
+        Section {
+            HStack(spacing: 4) {
+                TextField("Paste a playlist link", text: $text)
+                    .font(.title3)
+                    .padding(.vertical, 10)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.go)
+                    .focused($isTyping)
+                    .onSubmit { start() }
+                    .disabled(isLoading)
+                    .accessibilityIdentifier("importField")
+                if !text.isEmpty, !isLoading {
+                    Button { text = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary).controlTarget() }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Clear link")
                 }
             }
-        case .failed(.needsSpotifySignIn): Section { signIn }
-        case .failed(.unsupported(let service)): Section { unsupported(service, openList: openList) }
-        case .failed(let error): Section { ProblemView(error: error, retry: start) }
+            if case .loading(let done, let total) = phase { progress(done, total) } else { buttons }
+        } footer: {
+            Text("In the other app, open the playlist, tap Share, then Copy Link. You review the songs before anything is added.")
+        }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        Button("Import") { start() }
+            .buttonStyle(BigButtonStyle())
+            .disabled(isBlank)
+            .accessibilityIdentifier("importButton")
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 6, trailing: 16))
+        HStack(spacing: 12) {
+            Text("Copied a link already?").font(.subheadline).foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            PasteButton(supportedContentTypes: [.url, .plainText], payloadAction: { providers in paste(providers) })
+                .buttonBorderShape(.capsule)
+        }
+        .frame(minHeight: 44)
+    }
+
+    private func progress(_ done: Int, _ total: Int) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                if total == 0 { ProgressView() }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Reading the playlist").font(.headline)
+                    if total > 0 { Text("\(done) of \(total) songs").font(.subheadline).monospacedDigit().foregroundStyle(.secondary) }
+                }
+                Spacer(minLength: 0)
+                Button { cancel() } label: { Text("Cancel").controlTarget() }.buttonStyle(.borderless)
+            }
+            if total > 0 { ProgressView(value: Double(min(done, total)), total: Double(total)).accessibilityHidden(true) }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var isLoading: Bool { if case .loading = phase { return true } else { return false } }
+    private var isBlank: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    // MARK: Problems
+
+    @ViewBuilder private func problemSection(openList: @escaping () -> Void) -> some View {
+        if case .failed(let error) = phase {
+            Section {
+                switch error {
+                case .needsSpotifySignIn: signIn
+                case .unsupported(let service): unsupported(service, openList: openList)
+                default: ProblemView(error: error, retry: { start() })
+                }
+            }
         }
     }
 
@@ -92,7 +142,7 @@ struct ImportView: View {
         } description: {
             Text(AppError.needsSpotifySignIn.errorDescription ?? "")
         } actions: {
-            Button("Sign In to Spotify", action: signInThenRetry).buttonStyle(.borderedProminent)
+            Button("Sign In to Spotify") { signInThenRetry() }.buttonStyle(.borderedProminent)
         }
     }
 
@@ -106,30 +156,28 @@ struct ImportView: View {
         }
     }
 
+    // MARK: Other sections
+
     @ViewBuilder private var unfinished: some View {
         if !library.data.imports.isEmpty {
             Section("Unfinished Imports") {
                 ForEach(library.data.imports) { job in
-                    Button { app.open(.importJob(job.id)) } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(job.name).foregroundStyle(.primary)
-                            Text(job.isMatchingDone ? "Ready to review" : "\(job.rows.count - job.count(.waiting)) of \(job.rows.count) checked")
-                                .font(.subheadline).foregroundStyle(.secondary)
-                        }
-                    }
+                    NavigationLink(value: AppModel.Route.importJob(job.id)) { ImportJobRow(job: job, isMatching: app.matching.contains(job.id)) }
+                        .swipeActions(allowsFullSwipe: false) { Button("Delete", systemImage: "trash") { discarding = job }.tint(.red) }
                 }
             }
         }
     }
 
     private var songList: some View {
-        Section {
+        let count = TextList.parse(list).count
+        return Section {
             DisclosureGroup("Paste a song list instead", isExpanded: $showsList) {
                 TextField("Artist - Title, one song per line", text: $list, axis: .vertical)
                     .lineLimit(5...12)
                     .autocorrectionDisabled()
                     .accessibilityLabel("Song list")
-                Button("Import Song List", action: importList).disabled(TextList.parse(list).isEmpty)
+                Button(count == 0 ? "Import Song List" : "Import \(countOfSongs(count))") { importList() }.disabled(count == 0)
             }
         }
         .id("songList")
@@ -137,9 +185,10 @@ struct ImportView: View {
 
     private var supported: some View {
         Section("Which Links Work") {
-            support("checkmark.circle", "YouTube and YouTube Music", "Public and unlisted playlists. No setup.")
-            support("key", "Spotify", "Playlists made by people. Needs a one-time setup with a Premium account. Playlists made by Spotify are blocked.")
-            support("xmark.circle", "Musi, Demus, Apple Music, SoundCloud, Deezer, TIDAL, Amazon Music", "Their links can’t be read. Paste the songs as a list instead.")
+            support("checkmark.circle.fill", "YouTube and YouTube Music", "Public and unlisted playlists. No setup.")
+            support(hasSpotify ? "checkmark.circle.fill" : "key", "Spotify", "Playlists made by people, not by Spotify itself. Needs a one-time setup with a Premium account.")
+            if !hasSpotify { Button("Set Up Spotify") { app.open(.settings) } }
+            support("doc.on.clipboard", "Musi, Demus, Apple Music, SoundCloud, Deezer, TIDAL, Amazon Music", "Their links can’t be read. Paste the songs as a list instead.")
         }
     }
 
@@ -155,11 +204,24 @@ struct ImportView: View {
 
     // MARK: Actions
 
+    private func appeared() {
+        hasSpotify = !(app.spotify.clientID ?? "").isEmpty
+        if app.incomingLink != nil { return takeIncoming() }
+        // Back from Settings with Spotify set up: carry on where the user left off.
+        if hasSpotify, phase == .failed(.needsSpotifySetup) { start() }
+    }
+
+    private func openList(_ scroll: ScrollViewProxy) {
+        showsList = true
+        withAnimation(reduceMotion ? nil : .default) { scroll.scrollTo("songList", anchor: .top) }
+    }
+
     private func takeIncoming() {
         guard let incoming = app.incomingLink else { return }
         app.incomingLink = nil
         task?.cancel()
         text = incoming.text
+        tried = ""
         phase = .idle
         if incoming.startNow { start() }
     }
@@ -179,20 +241,39 @@ struct ImportView: View {
         }
     }
 
+    /// A copied link starts at once. Several lines without a link are a song list.
     private func use(_ pasted: String) {
-        text = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.contains("\n"), !clean.contains("://") {
+            list = clean
+            showsList = true
+            return
+        }
+        text = clean
         start()
     }
 
-    private func start() {
+    private func cancel() {
         task?.cancel()
-        guard let link = ImportLink.parse(text) else { phase = .failed(.invalidLink); return }
-        phase = .loading
+        phase = .idle
+    }
+
+    private func start() {
+        guard !isBlank else { return }
+        task?.cancel()
+        isTyping = false
+        tried = text
+        guard let link = ImportLink.parse(text) else { return fail(.invalidLink) }
+        let address = Self.address(text)
+        phase = .loading(done: 0, total: 0)
+        announce("Reading the playlist")
         task = Task {
             do {
-                let playlist = try await app.importer.fetch(link, spotify: app.spotify)
+                let playlist = try await app.importer.fetch(link, spotify: app.spotify, progress: { done, total in
+                    if !Task.isCancelled { phase = .loading(done: done, total: total) }
+                })
                 try Task.checkCancellation()
-                review(playlist, url: Self.address(text))
+                review(playlist, url: address)
             } catch {
                 show(error)
             }
@@ -201,8 +282,7 @@ struct ImportView: View {
 
     private func signInThenRetry() {
         app.player.pause()   // the sign-in page covers the video
-        task?.cancel()
-        task = Task {
+        Task {
             do {
                 try await app.spotify.signIn()
                 start()
@@ -215,7 +295,12 @@ struct ImportView: View {
     private func show(_ error: Error) {
         // Closing the sign-in page or tapping Cancel is not a failure.
         if Task.isCancelled || error is CancellationError { return }
-        phase = .failed(error as? AppError ?? .message(error.localizedDescription))
+        fail(error as? AppError ?? AppError.message(error.localizedDescription))
+    }
+
+    private func fail(_ error: AppError) {
+        phase = .failed(error)
+        announce(error.title)
     }
 
     private func importList() {
@@ -225,11 +310,15 @@ struct ImportView: View {
     }
 
     private func review(_ playlist: ImportedPlaylist, url: URL?) {
+        guard !playlist.tracks.isEmpty else { return fail(.emptyPlaylist) }
         phase = .idle
-        guard !playlist.tracks.isEmpty else { phase = .failed(.emptyPlaylist); return }
-        let job = ImportService.job(from: playlist, url: url)
-        library.update(job)
+        let titles = playlist.tracks.map(\.title)
+        // The same playlist pasted again picks up where it was left, so no search is spent twice.
+        let earlier = library.data.imports.first { $0.name == playlist.name && $0.source == playlist.source && $0.rows.map(\.track.title) == titles }
+        let job = earlier ?? ImportService.job(from: playlist, url: url)
+        if earlier == nil { library.update(job) }
         text = ""
+        tried = ""
         if !app.replace(.importStart, with: .importJob(job.id)) { app.say("“\(job.name)” is ready to review in Import Playlist") }
     }
 
@@ -250,10 +339,14 @@ struct ImportReview: View {
     @Environment(AppModel.self) private var app
     @Environment(Library.self) private var library
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var filter = Filter.all
-    @State private var run = 0
+    @State private var hasStarted = false
+    @State private var isPaused = false
+    @State private var hasKey = true
     @State private var confirmsDelete = false
     @State private var confirmsAdd = false
+    @FocusState private var isNaming: Bool
 
     var body: some View {
         if let job = library.job(jobID) {
@@ -265,70 +358,109 @@ struct ImportReview: View {
 
     private var isMatching: Bool { app.matching.contains(jobID) }
     /// Nothing is searched until the user has seen how many searches it may take.
-    private func needsGoAhead(_ job: ImportJob) -> Bool { run == 0 && !job.rows.isEmpty && job.count(.waiting) == job.rows.count }
+    private func needsGoAhead(_ job: ImportJob) -> Bool { !hasStarted && !isMatching && job.count(.waiting) == job.rows.count && job.rows.contains(where: \.needsSearch) }
 
     private func content(_ job: ImportJob) -> some View {
         List {
             summary(job)
             if needsGoAhead(job) { goAhead(job) } else {
-                if let problem = app.matchProblem, !job.isMatchingDone { banner(problem) }
+                if let problem = app.matchProblem, !job.isMatchingDone, !isMatching { banner(problem) }
                 rows(job)
             }
         }
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle("Review Import")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { Button("Delete Import", systemImage: "trash", role: .destructive) { confirmsDelete = true } }
-        .safeAreaInset(edge: .bottom) { if !needsGoAhead(job) { addButton(job) } }
-        .task(id: run) {
-            guard let now = library.job(jobID), !needsGoAhead(now), !now.isMatchingDone else { return }
-            await app.runMatching(jobID)
-        }
+        .toolbar { Button("Delete Import", systemImage: "trash") { confirmsDelete = true } }
+        // The keyboard leaves too little room for the button on a small iPhone.
+        .safeAreaInset(edge: .bottom) { if !needsGoAhead(job), !isNaming { addButton(job) } }
+        .onAppear(perform: appeared)
+        .onChange(of: job.isMatchingDone) { _, done in if done { announce("Matching finished. \(counts(job))") } }
         .alert("Delete this import?", isPresented: $confirmsDelete) {
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive) { delete() }
         } message: { Text("The matches found so far will be lost. Playlists you already added stay.") }
-        .alert("Add without the rest?", isPresented: $confirmsAdd) {
+        .alert("Some songs have no video yet", isPresented: $confirmsAdd) {
+            Button("Add and Keep the Rest for Later") { add(keepingRest: true) }
+            Button("Add Without Them") { add(keepingRest: false) }
             Button("Cancel", role: .cancel) {}
-            Button("Add Playlist") { finish() }
-        } message: { Text("\(countOfSongs(job.count(.waiting) + job.count(.missing))) without a video won’t be added.") }
+        } message: { Text("\(countOfSongs(job.count(.waiting) + job.count(.missing))) can’t be added yet. If you keep them, find them later under Import Playlist and they join the same playlist.") }
     }
+
+    // MARK: Summary
 
     private func summary(_ job: ImportJob) -> some View {
         Section {
-            TextField("Playlist name", text: Binding(get: { library.job(jobID)?.name ?? "" }, set: rename)).font(.title3.bold())
-            VStack(alignment: .leading, spacing: 8) {
-                Text("\(countOfSongs(job.rows.count)) from \(job.source)").foregroundStyle(.secondary)
-                if !job.isMatchingDone, !needsGoAhead(job) {
-                    ProgressView(value: Double(job.rows.count - job.count(.waiting)), total: Double(max(1, job.rows.count))) {
-                        Text(isMatching ? "Matching songs to YouTube" : "Matching paused")
-                    } currentValueLabel: { Text("\(job.rows.count - job.count(.waiting)) of \(job.rows.count)") }
+            VStack(alignment: .leading, spacing: 4) {
+                TextField("Playlist name", text: Binding(get: { library.job(jobID)?.name ?? "" }, set: { rename($0) }))
+                    .font(.title2.bold())
+                    .focused($isNaming)
+                    .submitLabel(.done)
+                    .frame(minHeight: 44)
+                Text("\(countOfSongs(job.rows.count)) from \(job.source)").font(.subheadline).foregroundStyle(.secondary)
+            }
+            if !needsGoAhead(job) { status(job) }
+            notes(job)
+        }
+    }
+
+    @ViewBuilder private func status(_ job: ImportJob) -> some View {
+        let total = job.rows.count, done = total - job.count(.waiting)
+        VStack(alignment: .leading, spacing: 8) {
+            if done < total {
+                HStack {
+                    Text(isMatching ? "Finding songs on YouTube" : "Paused").font(.headline)
+                    Spacer(minLength: 8)
+                    Text("\(done) of \(total)").font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
                 }
-                if !needsGoAhead(job) { counts(job) }
+                ProgressView(value: Double(done), total: Double(max(1, total))).accessibilityHidden(true)
             }
-            .font(.subheadline)
-            if job.unavailable > 0 {
-                Label("\(job.unavailable) entries were left out because \(job.source) lists them as deleted, private or not songs.", systemImage: "info.circle")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-            if !job.isMatchingDone, !isMatching, !needsGoAhead(job), app.matchProblem == nil {
-                Button("Resume Matching") { run += 1 }
+            Text(counts(job)).font(.subheadline).foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+        if done < total {
+            if isMatching {
+                Button("Pause Matching", systemImage: "pause") { isPaused = true; MatchRunner.pause(jobID) }
+            } else if app.matchProblem == nil {
+                Button("Resume Matching", systemImage: "play") { resume() }
             }
         }
     }
 
-    private func counts(_ job: ImportJob) -> some View {
+    private func counts(_ job: ImportJob) -> String {
         let parts = [(job.count(.matched), "matched"), (job.count(.review), "to check"), (job.count(.missing), "not found"), (job.count(.skipped), "skipped")]
-        return Text(parts.filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }.joined(separator: ", ")).foregroundStyle(.secondary)
+        let used = parts.filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
+        return used.isEmpty ? "Nothing matched yet" : used.joined(separator: ", ")
+    }
+
+    @ViewBuilder private func notes(_ job: ImportJob) -> some View {
+        if job.unavailable > 0 {
+            note("\(job.unavailable == 1 ? "1 entry was" : "\(job.unavailable) entries were") left out because \(job.source) lists them as deleted, private or not songs.")
+        }
+        if job.source == "YouTube", !hasKey, job.rows.count + job.unavailable == 200 {
+            note("Without a YouTube key, only the first 200 songs can be read. Add a key in Settings and import the link again to get them all.")
+        }
+        if let id = job.playlistID, let name = library.playlist(id)?.name {
+            note("These join “\(name)”, which already has the others.")
+        }
+    }
+    private func note(_ text: String) -> some View {
+        Label(text, systemImage: "info.circle").font(.footnote).foregroundStyle(.secondary)
     }
 
     private func goAhead(_ job: ImportJob) -> some View {
-        let count = job.rows.count
+        let count = job.rows.filter(\.needsSearch).count, left = SearchBudget.left
         return Section {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Find these songs on YouTube").font(.headline)
-                Text("This may use up to \(count) of the 100 searches YouTube allows each day. Songs already in your library don’t use any.")
-                if count > 100 { Text("That’s more than one day’s searches, so it will take about \((count + 99) / 100) days. Your progress is saved, and you can add what’s matched at any time.") }
-                Button("Start Matching") { run += 1 }.buttonStyle(BigButtonStyle()).padding(.top, 4)
+                if hasKey {
+                    Text("This may use up to \(count) of the \(left) searches you have left today. Songs already in your library don’t use any.")
+                    if count > left { Text("YouTube allows 100 searches a day, so the rest continue another day. Your progress is saved, and you can add what’s found at any time.") }
+                    Button("Start Matching") { resume() }.buttonStyle(BigButtonStyle()).padding(.top, 4)
+                } else {
+                    Text("Mixdeck needs a free YouTube key to look for songs. It takes a few minutes to get, and you only do it once. This import is saved while you do.")
+                    Button("Set Up YouTube Key") { app.open(.settings) }.buttonStyle(BigButtonStyle()).padding(.top, 4)
+                }
             }
             .padding(.vertical, 6)
         }
@@ -339,19 +471,19 @@ struct ImportReview: View {
             VStack(alignment: .leading, spacing: 8) {
                 Label(problem.title, systemImage: "exclamationmark.circle").font(.headline)
                 Text(problem.errorDescription ?? "").foregroundStyle(.secondary)
-                HStack(spacing: 12) {
-                    switch problem {
-                    case .needsYouTubeKey, .badYouTubeKey: Button("Open Settings") { app.open(.settings) }
-                    default: EmptyView()
-                    }
-                    Button("Resume") { run += 1 }.disabled(isMatching)
-                }
-                .buttonStyle(.bordered)
             }
             .font(.subheadline)
             .padding(.vertical, 4)
+            .accessibilityElement(children: .combine)
+            switch problem {
+            case .needsYouTubeKey, .badYouTubeKey: Button("Open Settings") { app.open(.settings) }
+            default: EmptyView()
+            }
+            Button("Resume Matching") { resume() }
         }
     }
+
+    // MARK: Songs
 
     private func visible(_ job: ImportJob) -> [ImportRow] {
         switch filter {
@@ -364,32 +496,88 @@ struct ImportReview: View {
     @ViewBuilder private func rows(_ job: ImportJob) -> some View {
         let shown = visible(job)
         Section {
-            Picker("Show", selection: $filter) { ForEach(Filter.allCases) { Text($0.rawValue).tag($0) } }
-                .pickerStyle(.segmented)
-                .listRowSeparator(.hidden)
+            if filter != .all || job.count(.review) + job.count(.missing) > 0 { filterPicker(job) }
             if job.rows.isEmpty {
                 ContentUnavailableView("No songs", systemImage: "music.note.list", description: Text("This import has nothing to add."))
             } else if job.isMatchingDone, job.playable.isEmpty, filter == .all {
                 Label("None of these songs has a video yet. Open one to search with different words.", systemImage: "magnifyingglass").font(.subheadline)
             } else if shown.isEmpty {
-                Text(filter == .check ? "Nothing needs checking." : "No songs are missing.").foregroundStyle(.secondary)
+                Label(filter == .check ? "Nothing needs checking." : "No songs are missing.", systemImage: "checkmark.circle").foregroundStyle(.secondary)
             }
-            ForEach(shown) { row in
-                Button { app.open(.importRow(job: jobID, row: row.id)) } label: { MatchRow(row: row) }.buttonStyle(.plain)
+            if filter == .check, !shown.isEmpty {
+                Button("Keep All \(shown.count)", systemImage: "checkmark") { keepAll() }
             }
+            ForEach(shown) { row in songRow(row) }
         }
     }
 
+    @ViewBuilder private func filterPicker(_ job: ImportJob) -> some View {
+        let picker = Picker("Show", selection: $filter) {
+            ForEach(Filter.allCases) { f in Text(label(f, job)).tag(f) }
+        }
+        if typeSize.isAccessibilitySize { picker.pickerStyle(.menu) } else { picker.pickerStyle(.segmented).listRowSeparator(.hidden) }
+    }
+    private func label(_ f: Filter, _ job: ImportJob) -> String {
+        let count = f == .all ? job.rows.count : job.count(f == .check ? .review : .missing)
+        return "\(f.rawValue) \(count)"
+    }
+
+    private func songRow(_ row: ImportRow) -> some View {
+        Button { app.open(.importRow(job: jobID, row: row.id)) } label: { MatchRow(row: row) }
+            .buttonStyle(.plain)
+            .swipeActions(edge: .leading) {
+                if row.state == .review { Button("Keep", systemImage: "checkmark") { change(row.id) { $0.state = .matched } }.tint(.accent) }
+            }
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                if row.state == .skipped { Button("Bring Back", systemImage: "arrow.uturn.backward") { bringBack(row) }.tint(.accent) }
+                else { Button("Skip", systemImage: "minus.circle") { app.skipRow(row.id, in: jobID) }.tint(.gray) }
+            }
+    }
+
     private func addButton(_ job: ImportJob) -> some View {
-        let count = job.playable.count
-        return Button("Add Playlist (\(count) \(count == 1 ? "song" : "songs"))") {
-            if job.rows.contains(where: { $0.state == .waiting || $0.state == .missing }) { confirmsAdd = true } else { finish() }
+        let songs = countOfSongs(job.playable.count)
+        return Button(job.playlistID == nil ? "Add Playlist (\(songs))" : "Add \(songs)") {
+            if job.rows.contains(where: { $0.state == .waiting || $0.state == .missing }) { confirmsAdd = true } else { add(keepingRest: false) }
         }
         .buttonStyle(BigButtonStyle())
-        .disabled(count == 0)
+        .disabled(job.playable.isEmpty)
         .accessibilityIdentifier("addPlaylistButton")
         .padding(.horizontal, 20).padding(.vertical, 10)
         .background(.bar)
+    }
+
+    // MARK: Actions
+
+    private func appeared() {
+        hasKey = !(app.importer.youtube.key() ?? "").isEmpty
+        guard let job = library.job(jobID), !job.isMatchingDone, !needsGoAhead(job), !isPaused, !isMatching else { return }
+        // Asking again before tomorrow would only fail again.
+        if app.matchProblem == .searchLimit, SearchBudget.left == 0 { return }
+        resume()
+    }
+
+    private func resume() {
+        hasStarted = true
+        isPaused = false
+        MatchRunner.start(jobID, in: app)
+    }
+
+    private func change(_ id: UUID, _ edit: (inout ImportRow) -> Void) {
+        guard var job = library.job(jobID), let i = job.rows.firstIndex(where: { $0.id == id }) else { return }
+        edit(&job.rows[i])
+        library.update(job)
+    }
+
+    private func bringBack(_ row: ImportRow) {
+        change(row.id) { $0.state = $0.chosen != nil ? .matched : $0.candidates.isEmpty ? .waiting : .missing }
+        if row.chosen == nil, row.candidates.isEmpty, !isMatching, !isPaused, app.matchProblem == nil { resume() }
+    }
+
+    private func keepAll() {
+        guard var job = library.job(jobID) else { return }
+        for i in job.rows.indices where job.rows[i].state == .review { job.rows[i].state = .matched }
+        library.update(job)
+        filter = .all
     }
 
     private func rename(_ name: String) {
@@ -398,34 +586,57 @@ struct ImportReview: View {
         library.update(job)
     }
 
-    private func finish() {
+    /// Makes the playlist, or adds to the one an earlier part of this import made.
+    private func add(keepingRest: Bool) {
         guard let job = library.job(jobID) else { return }
-        let playlist = library.finish(job)
+        MatchRunner.pause(jobID)
+        var ready = job
+        ready.id = UUID()
+        ready.rows = job.playable
+        var playlist = library.finish(ready)
+        if let first = job.playlistID, library.playlist(first) != nil {
+            library.add(library.playlist(playlist)?.songIDs ?? [], to: first)
+            library.deletePlaylist(playlist)
+            playlist = first
+        }
+        if keepingRest {
+            var rest = job
+            rest.rows = job.rows.filter { $0.state == .waiting || $0.state == .missing }
+            rest.unavailable = 0
+            rest.playlistID = playlist
+            library.update(rest)
+        } else {
+            library.deleteJob(jobID)
+        }
         app.fillGenres()
         app.replace(.importJob(jobID), with: .playlist(playlist))
         app.say("Added “\(library.playlist(playlist)?.name ?? job.name)”")
     }
 
     private func delete() {
+        MatchRunner.pause(jobID)
         dismiss()
         library.deleteJob(jobID)
     }
 }
+
+private func thumbnail(_ v: VideoCandidate) -> URL? { URL(string: "https://i.ytimg.com/vi/\(v.id)/mqdefault.jpg") }
 
 private struct MatchRow: View {
     let row: ImportRow
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: symbol).font(.title3).foregroundStyle(row.state == .review ? AnyShapeStyle(.accent) : AnyShapeStyle(.secondary)).frame(minWidth: 26)
-            VStack(alignment: .leading, spacing: 3) {
+            Artwork(url: row.state == .skipped ? nil : row.chosen.flatMap(thumbnail), width: 72)
+            VStack(alignment: .leading, spacing: 2) {
                 Text(row.track.title).lineLimit(2)
                 if !row.track.artist.isEmpty { Text(row.track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1) }
-                Text(result).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                Text(result).font(.footnote).foregroundStyle(row.state == .review ? AnyShapeStyle(.accent) : AnyShapeStyle(.secondary)).lineLimit(2)
             }
             Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
+            Image(systemName: symbol).foregroundStyle(row.state == .review ? AnyShapeStyle(.accent) : AnyShapeStyle(.secondary)).frame(minWidth: 24)
         }
+        .opacity(row.state == .skipped ? 0.55 : 1)
         .contentShape(.rect)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(row.track.title), \(row.track.artist)")
@@ -438,7 +649,7 @@ private struct MatchRow: View {
         case .waiting: "circle.dashed"
         case .matched: "checkmark.circle.fill"
         case .review: "questionmark.circle"
-        case .missing: "xmark.circle"
+        case .missing: "exclamationmark.magnifyingglass"
         case .skipped: "minus.circle"
         }
     }
@@ -453,9 +664,9 @@ private struct MatchRow: View {
     }
     private var result: String {
         switch row.state {
-        case .waiting: return "Waiting to be matched"
+        case .waiting: return "Not searched yet"
         case .missing: return "Not found. Tap to search again."
-        case .skipped: return "Skipped"
+        case .skipped: return "Won’t be added"
         case .matched, .review:
             guard let v = row.chosen else { return status }
             if v.id == row.track.videoID { return v.duration.map(clock) ?? "YouTube video" }
@@ -476,6 +687,7 @@ struct ImportRowView: View {
     @Environment(AppModel.self) private var app
     @Environment(Library.self) private var library
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @State private var words = ""
     @State private var isSearching = false
     @State private var problem: AppError?
@@ -490,9 +702,10 @@ struct ImportRowView: View {
                 search(row)
                 results(row)
                 Section {
-                    Button("Skip This Song", role: .destructive) { app.skipRow(rowID, in: jobID); dismiss() }.disabled(row.state == .skipped)
+                    Button("Skip This Song") { app.skipRow(rowID, in: jobID); dismiss() }.disabled(row.state == .skipped)
                 } footer: { Text("Skipped songs aren’t added. Choose a video to bring one back.") }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Choose a Video")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear { if words.isEmpty { words = [row.track.artist, row.track.title].filter { !$0.isEmpty }.joined(separator: " ") } }
@@ -517,32 +730,39 @@ struct ImportRowView: View {
             TextField("Song, artist or YouTube link", text: $words)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
-                .onSubmit(retry)
-            Button(row.candidates.isEmpty ? "Search" : "Search Again", action: retry)
+                .onSubmit { retry() }
+            Button(row.candidates.isEmpty ? "Search" : "Search Again") { retry() }
                 .disabled(isSearching || words.trimmingCharacters(in: .whitespaces).isEmpty)
         } footer: {
-            Text("Each search uses one of the 100 YouTube allows a day. Pasting a video link uses none.")
+            Text("You have \(SearchBudget.left) of today’s 100 YouTube searches left. Pasting a video link uses none.")
         }
     }
 
     @ViewBuilder private func results(_ row: ImportRow) -> some View {
+        let videos = choices(row)
         Section("YouTube Videos") {
             if isSearching {
                 HStack(spacing: 12) { ProgressView(); Text("Searching YouTube") }
             } else if let problem {
-                ProblemView(error: problem, retry: retry)
-            } else if row.candidates.isEmpty {
+                ProblemView(error: problem, retry: { retry() })
+            } else if videos.isEmpty {
                 Text(row.state == .waiting ? "Not searched yet." : "No videos found. Try fewer words, or paste a video link.").foregroundStyle(.secondary)
             } else {
-                ForEach(row.candidates) { v in candidate(v, isChosen: row.chosen?.id == v.id && row.state != .skipped) }
+                ForEach(videos) { v in candidate(v, isChosen: row.chosen?.id == v.id && row.state != .skipped) }
             }
         }
+    }
+
+    /// The videos found, led by a pasted one that no search returned.
+    private func choices(_ row: ImportRow) -> [VideoCandidate] {
+        guard let v = row.chosen, !row.candidates.contains(where: { $0.id == v.id }) else { return row.candidates }
+        return [v] + row.candidates
     }
 
     private func candidate(_ v: VideoCandidate, isChosen: Bool) -> some View {
         Button { app.choose(v, for: rowID, in: jobID); dismiss() } label: {
             HStack(spacing: 12) {
-                Artwork(url: URL(string: "https://i.ytimg.com/vi/\(v.id)/mqdefault.jpg"), width: 88)
+                Artwork(url: thumbnail(v), width: 96)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(v.title).font(.subheadline).lineLimit(3)
                     Text(videoDetail(v, withTitle: false)).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
@@ -557,6 +777,11 @@ struct ImportRowView: View {
         .accessibilityLabel("\(v.title), \(videoDetail(v, withTitle: false))")
         .accessibilityHint("Uses this video")
         .accessibilityAddTraits(isChosen ? [.isButton, .isSelected] : .isButton)
+        .swipeActions(allowsFullSwipe: false) {
+            if let url = URL(string: "https://www.youtube.com/watch?v=\(v.id)") {
+                Button("Watch in YouTube", systemImage: "arrow.up.right.square") { openURL(url) }
+            }
+        }
     }
 
     private func retry() {
@@ -577,7 +802,7 @@ struct ImportRowView: View {
                 }
             } catch {
                 if Task.isCancelled || error is CancellationError { return }
-                problem = error as? AppError ?? .message(error.localizedDescription)
+                problem = error as? AppError ?? AppError.message(error.localizedDescription)
             }
             isSearching = false
         }

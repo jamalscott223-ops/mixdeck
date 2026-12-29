@@ -268,6 +268,38 @@ final class ImportTests: XCTestCase {
         XCTAssertTrue(ImportService.job(from: p, url: nil).isMatchingDone)
     }
 
+    func testUnfinishedImportSurvivesMissingFields() throws {
+        let json = #"{"name":"P","rows":[{"track":{"id":"6F9619FF-8B86-D011-B42D-00CF4FC964FF","title":"T","artist":"A"},"state":"matched"},{"track":5}]}"#
+        let job = try JSONDecoder().decode(ImportJob.self, from: Data(json.utf8))
+        XCTAssertEqual(job.name, "P")
+        XCTAssertEqual(job.rows.map(\.track.title), ["T"], "Only the damaged row is left out")
+        XCTAssertEqual(job.rows.first?.state, .waiting, "A match without its video is looked for again")
+    }
+
+    func testOldDetailsAreClearedWithoutLosingSongs() {
+        let video = VideoCandidate(id: "abcdefghijk", title: "Blinding Lights", channel: "TheWeekndVEVO")
+        let rows = [
+            ImportRow(track: track, state: .matched, candidates: [video], chosen: video),
+            ImportRow(track: track, state: .review, candidates: [video], chosen: video),
+            ImportRow(track: track, state: .skipped, candidates: [video], chosen: video),
+        ]
+        let job = ImportJob(name: "P", source: "Spotify", rows: rows)
+        XCTAssertEqual(ImportJob.withoutOldDetails([job]), [job], "Recent details stay")
+        let later = ImportJob.withoutOldDetails([job], now: Date().addingTimeInterval(26 * 86400))[0]
+        XCTAssertEqual(later.rows.map(\.state), [.waiting, .waiting, .skipped])
+        XCTAssertEqual(later.rows.map(\.kept), ["abcdefghijk", nil, "abcdefghijk"])
+        XCTAssertTrue(later.rows.allSatisfy { $0.chosen == nil && $0.candidates.isEmpty })
+    }
+
+    func testKeptVideoCostsNoSearch() async throws {
+        let (s, web) = service(title: "Blinding Lights", channel: "y")
+        let row = try await s.match(ImportRow(track: track, kept: "abcdefghijk"), library: [])
+        XCTAssertEqual(row.state, .matched)
+        XCTAssertEqual(row.chosen?.id, "abcdefghijk")
+        XCTAssertNil(row.kept)
+        XCTAssertEqual(web.count("/search"), 0)
+    }
+
     @MainActor
     func testUnsupportedLinkExplainsItself() async {
         do { _ = try await ImportService().fetch(.unsupported(.musi), spotify: Spotify()); XCTFail("Expected an error") }

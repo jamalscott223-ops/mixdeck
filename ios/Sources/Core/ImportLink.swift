@@ -13,7 +13,8 @@ enum ImportLink: Equatable {
     static func parse(_ text: String) -> ImportLink? {
         let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // Share sheets often add words around the link.
-        let words = raw.split(whereSeparator: \.isWhitespace).map(String.init)
+        let around = CharacterSet(charactersIn: "()<>[]\"'“”‘’,;.!")
+        let words = raw.split(whereSeparator: \.isWhitespace).map { $0.trimmingCharacters(in: around) }
         let word = words.first { $0.contains("://") || $0.hasPrefix("spotify:") } ?? words.first { $0.contains(".") } ?? raw
         if word.hasPrefix("spotify:playlist:") { return id(String(word.dropFirst(17))).map(ImportLink.spotifyPlaylist) }
         guard let url = URL(string: word.contains("://") ? word : "https://" + word),

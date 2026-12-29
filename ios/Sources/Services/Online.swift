@@ -7,7 +7,7 @@ struct LyricsService {
 
     func lyrics(for song: Song) async throws -> Lyrics? {
         let q = ["artist_name": song.artist, "track_name": song.title]
-        let (data, http) = try await send(Net.named(Net.url("https://lrclib.net/api/search", q)))
+        let (data, http) = try await Net.patient(Net.named(Net.url("https://lrclib.net/api/search", q)), with: send)
         guard http.statusCode == 200, let all = try? JSONDecoder().decode([Reply].self, from: data) else {
             throw AppError.message("The lyrics service isn’t answering. Try again later.")
         }
@@ -97,7 +97,7 @@ struct SongRadio {
         guard let token = token(), !token.isEmpty else { throw AppError.message("Add your ListenBrainz token in Settings.") }
         var r = Net.named(url)
         r.setValue("Token \(token)", forHTTPHeaderField: "Authorization")
-        let (data, http) = try await send(r)
+        let (data, http) = try await Net.patient(r, with: send)
         if http.statusCode == 401 { throw AppError.message("ListenBrainz didn’t accept the token. Check it in Settings.") }
         if http.statusCode == 429 { throw AppError.message("ListenBrainz is limiting requests. Try again in a minute.") }
         guard http.statusCode == 200, let v = try? JSONDecoder().decode(T.self, from: data) else { throw AppError.message("ListenBrainz isn’t answering right now.") }

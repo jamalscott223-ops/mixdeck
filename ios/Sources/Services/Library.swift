@@ -17,35 +17,109 @@ struct Snapshot: Codable {
     var taste = Taste()
     /// Artists already looked up for a genre, so each is asked about once.
     var genreChecked: Set<String> = []
+
+    enum CodingKeys: String, CodingKey {
+        case version, songs, library, playlists, sections, history, queue, imports, recentSearches, smart, plays, taste, genreChecked
+    }
+    static let currentVersion = 1
+}
+
+extension Snapshot {
+    /// Opens files from older and newer versions. Whatever is missing or damaged gets its default, and everything else is kept.
+    init(from decoder: Decoder) throws {
+        let r = try SafeReader(decoder, CodingKeys.self)
+        guard r.has(.songs) || r.has(.library) || r.has(.playlists) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "This is not a Mixdeck library."))
+        }
+        version = r.value(.version, or: 1)
+        songs = r.table(.songs)
+        library = Self.unique(r.list(.library) ?? [])
+        playlists = r.list(.playlists) ?? []
+        sections = r.list(.sections) ?? DJSection.starters
+        history = Self.unique(r.list(.history) ?? [])
+        queue = r.value(.queue, or: PlayQueue())
+        imports = r.list(.imports) ?? []
+        recentSearches = r.list(.recentSearches) ?? []
+        smart = r.list(.smart) ?? SmartPlaylist.starters
+        plays = r.list(.plays) ?? []
+        taste = r.value(.taste, or: Taste())
+        genreChecked = Set(r.list(.genreChecked) ?? [])
+    }
+
+    private static func unique(_ ids: [String]) -> [String] {
+        var seen = Set<String>()
+        return ids.filter { seen.insert($0).inserted }
+    }
+
+    var isEmpty: Bool { songs.isEmpty && playlists.isEmpty }
 }
 
 @MainActor @Observable
 final class Library {
-    var data: Snapshot { didSet { scheduleSave() } }
+    var data: Snapshot {
+        didSet {
+            listed = nil
+            saved = nil
+            isChanged = true
+            scheduleSave()
+        }
+    }
     /// Set when the saved file could not be read. The old file is kept.
     private(set) var loadProblem = false
+    /// Set when parts of the saved file could not be read and were left out. A copy of the file is kept.
+    private(set) var loadDamage = false
     /// Set when saving fails, for example when the iPhone is full.
     private(set) var saveProblem = false
 
     @ObservationIgnored private let file: URL
     @ObservationIgnored private var saving: Task<Void, Never>?
+    @ObservationIgnored private var isChanged = false
+    /// The kind of copy still to be made of a file that could not be fully read. Nothing is saved over it before that.
+    @ObservationIgnored private var copyFirst: String?
+    /// Worked out when first needed and dropped on every change, because lists ask for them on every redraw.
+    @ObservationIgnored private var listed: [Song]?
+    @ObservationIgnored private var saved: Set<String>?
     /// Saves run here one at a time, so an older copy never lands after a newer one.
     @ObservationIgnored private let disk = DispatchQueue(label: "app.mixdeck.library", qos: .utility)
 
     init(file: URL? = nil) {
         let url = file ?? URL.applicationSupportDirectory.appending(path: "library.json")
-        self.file = url
         var loaded = Snapshot()
-        var problem = false
+        var problem = false, damage = false
         if FileManager.default.fileExists(atPath: url.path) {
-            do { loaded = try JSONDecoder().decode(Snapshot.self, from: Data(contentsOf: url)) }
-            catch {
-                problem = true
-                try? FileManager.default.moveItem(at: url, to: url.deletingLastPathComponent().appending(path: "library-unreadable-\(Int(Date().timeIntervalSince1970)).json"))
-            }
+            do { (loaded, damage) = try Library.read(url) } catch { problem = true }
         }
+        // A newer version may have saved things this one doesn't know about.
+        let isNewer = loaded.version > Snapshot.currentVersion
+        loaded.version = Snapshot.currentVersion
+        self.file = url
         data = loaded
         loadProblem = problem
+        loadDamage = damage
+        if problem || damage || isNewer {
+            copyFirst = problem ? "unreadable" : damage ? "damaged" : "newer"
+            isChanged = true
+            if makeCopy() { scheduleSave() }
+        }
+    }
+
+    private nonisolated static func read(_ file: URL) throws -> (data: Snapshot, isDamaged: Bool) {
+        let log = DamageLog(), decoder = JSONDecoder()
+        decoder.userInfo[DamageLog.key] = log
+        let data = try decoder.decode(Snapshot.self, from: Data(contentsOf: file))
+        return (data, log.count > 0)
+    }
+
+    /// True when it is safe to save over the file.
+    private func makeCopy() -> Bool {
+        guard let kind = copyFirst else { return true }
+        let name = "library-\(kind)-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(4)).json"
+        do { try FileManager.default.copyItem(at: file, to: file.deletingLastPathComponent().appending(path: name)) } catch {
+            // Nothing to lose if the file is gone.
+            if FileManager.default.fileExists(atPath: file.path) { return false }
+        }
+        copyFirst = nil
+        return true
     }
 
     private func scheduleSave() {
@@ -54,6 +128,8 @@ final class Library {
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled, let self else { return }
             self.saving = nil
+            guard self.makeCopy() else { return self.saveFinished(false) }
+            self.isChanged = false
             let copy = self.data, target = self.file
             self.disk.async {
                 let ok = Library.write(copy, to: target)
@@ -62,7 +138,10 @@ final class Library {
         }
     }
 
-    private func saveFinished(_ ok: Bool) { if saveProblem == ok { saveProblem = !ok } }
+    private func saveFinished(_ ok: Bool) {
+        if !ok { isChanged = true }
+        if saveProblem == ok { saveProblem = !ok }
+    }
 
     private nonisolated static func write(_ data: Snapshot, to file: URL) -> Bool {
         do {
@@ -73,12 +152,18 @@ final class Library {
     }
 
     /// Saves before returning, for when the app is about to be suspended.
-
     func saveNow() {
         saving?.cancel()
         saving = nil
+        guard isChanged else {
+            disk.sync {}   // wait for a save that is still being written
+            return
+        }
+        guard makeCopy() else { return saveFinished(false) }
+        isChanged = false
         let copy = data, target = file
-        saveFinished(disk.sync { Library.write(copy, to: target) })
+        let ok = disk.sync { Library.write(copy, to: target) }
+        saveFinished(ok)
     }
 
     // MARK: Songs
@@ -87,8 +172,21 @@ final class Library {
     func songs(_ ids: [String]) -> [Song] { let all = data.songs; return ids.compactMap { all[$0] } }
     /// Always gives a list something to show, even if an entry is damaged.
     func songOrUnknown(_ id: String) -> Song { data.songs[id] ?? Song(id: id, title: "Unknown song", artist: "") }
-    var librarySongs: [Song] { songs(data.library) }
-    func isSaved(_ id: String) -> Bool { data.library.contains(id) }
+    var librarySongs: [Song] {
+        // Read every time, so views still notice changes.
+        let ids = data.library, all = data.songs
+        if let listed { return listed }
+        let list = ids.compactMap { all[$0] }
+        listed = list
+        return list
+    }
+    func isSaved(_ id: String) -> Bool {
+        let ids = data.library
+        if let saved { return saved.contains(id) }
+        let set = Set(ids)
+        saved = set
+        return set.contains(id)
+    }
 
     /// Remembers a video's details without adding it to the library.
     @discardableResult
@@ -96,7 +194,7 @@ final class Library {
         let tidy = YouTubeAPI.tidy(title: v.title, channel: v.channel)
         var s = data.songs[v.id] ?? Song(id: v.id, title: tidy.title, artist: tidy.artist)
         if s.duration == nil { s.duration = v.duration }
-        data.songs[v.id] = s
+        if data.songs[v.id] != s { data.songs[v.id] = s }
         return s
     }
 
@@ -107,8 +205,9 @@ final class Library {
     }
 
     func save(_ ids: [String]) {
-        let have = Set(data.library)
-        data.library.insert(contentsOf: ids.filter { !have.contains($0) }, at: 0)
+        var have = Set(data.library)
+        let new = ids.filter { have.insert($0).inserted }
+        if !new.isEmpty { data.library.insert(contentsOf: new, at: 0) }
     }
 
     /// Removes songs from the library. Playlists keep them.
@@ -150,13 +249,15 @@ final class Library {
     func restore(from url: URL) throws {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let new = try? JSONDecoder().decode(Snapshot.self, from: Data(contentsOf: url)) else {
+        guard let found = try? Library.read(url), !(found.isDamaged && found.data.isEmpty) else {
             throw AppError.message("That file isn’t a Mixdeck backup.")
         }
-        saveNow()
-        let old = file.deletingLastPathComponent().appending(path: "library-before-restore.json")
-        try? FileManager.default.removeItem(at: old)
-        try? FileManager.default.copyItem(at: file, to: old)
+        let current = data, old = file.deletingLastPathComponent().appending(path: "library-before-restore.json")
+        guard disk.sync(execute: { Library.write(current, to: old) }) else {
+            throw AppError.message("Your current library couldn’t be kept safe first, so nothing was changed. Your iPhone may be out of space.")
+        }
+        var new = found.data
+        new.version = Snapshot.currentVersion
         data = new
         saveNow()
     }
@@ -173,13 +274,15 @@ final class Library {
     }
     func editPlaylist(_ id: UUID, _ change: (inout Playlist) -> Void) {
         guard let i = data.playlists.firstIndex(where: { $0.id == id }) else { return }
-        change(&data.playlists[i])
+        var p = data.playlists[i]
+        change(&p)
+        if p != data.playlists[i] { data.playlists[i] = p }
     }
     func renamePlaylist(_ id: UUID, to name: String) { editPlaylist(id) { $0.name = Self.clean(name, fallback: $0.name) } }
     func add(_ ids: [String], to id: UUID) {
         editPlaylist(id) { p in
-            let have = Set(p.songIDs)
-            p.songIDs += ids.filter { !have.contains($0) }
+            var have = Set(p.songIDs)
+            p.songIDs += ids.filter { have.insert($0).inserted }
         }
     }
     func deletePlaylist(_ id: UUID) { data.playlists.removeAll { $0.id == id } }

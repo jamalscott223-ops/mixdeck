@@ -23,8 +23,15 @@ struct Song: Codable, Identifiable, Hashable {
     /// When YouTube's details were last read. They are refreshed before 30 days pass.
     var refreshedAt = Date()
 
-    /// Used for planning when the real length is not known yet.
-    var plannedDuration: Double { duration ?? 210 }
+    enum CodingKeys: String, CodingKey {
+        case id, title, artist, duration, genre, energy, liked, addedAt, playCount, skipCount, lastPlayed, unplayable, taste, lyricsOffset, refreshedAt
+    }
+
+    /// Used for planning when the real length is not known yet. YouTube gives live streams a length of 0.
+    var plannedDuration: Double {
+        guard let duration, duration > 0 else { return 210 }
+        return duration
+    }
     var thumbnail: URL? { URL(string: "https://i.ytimg.com/vi/\(id)/mqdefault.jpg") }
     var largeThumbnail: URL? { URL(string: "https://i.ytimg.com/vi/\(id)/hqdefault.jpg") }
     var watchURL: URL { URL(string: "https://www.youtube.com/watch?v=\(id)")! }
@@ -38,6 +45,8 @@ struct Playlist: Codable, Identifiable, Hashable {
     /// Where it was imported from, such as "Spotify".
     var source: String?
     var sourceURL: URL?
+
+    enum CodingKeys: String, CodingKey { case id, name, songIDs, createdAt, source, sourceURL }
 }
 
 struct DJSection: Codable, Identifiable, Hashable {
@@ -51,6 +60,8 @@ struct DJSection: Codable, Identifiable, Hashable {
     var genre = ""
     /// 0 is only new songs, 1 is only familiar songs.
     var familiarity = 0.5
+
+    enum CodingKeys: String, CodingKey { case id, name, isOn, minutes, energy, genre, familiarity }
 
     static var starters: [DJSection] {
         [
@@ -81,6 +92,9 @@ struct PlayEvent: Codable, Hashable {
 struct Taste: Codable, Equatable {
     var artists: [String: Double] = [:]
     var genres: [String: Double] = [:]
+
+    enum CodingKeys: String, CodingKey { case artists, genres }
+
     var isEmpty: Bool { artists.isEmpty && genres.isEmpty }
 
     mutating func learn(_ song: Song, more: Bool) {
@@ -94,7 +108,9 @@ struct Taste: Codable, Equatable {
     }
 
     func score(_ song: Song) -> Double {
-        (artists[song.artist.lowercased()] ?? 0) * 0.8 + (genres[song.genre?.lowercased() ?? ""] ?? 0) * 0.5 + Double(song.taste) * 0.5
+        let artist = artists[song.artist.lowercased()] ?? 0
+        let genre = song.genre.flatMap { genres[$0.lowercased()] } ?? 0
+        return artist * 0.8 + genre * 0.5 + Double(song.taste) * 0.5
     }
 }
 
@@ -129,18 +145,21 @@ struct SmartPlaylist: Codable, Identifiable, Hashable {
     var likedOnly = false
     var limit = 50
 
+    enum CodingKeys: String, CodingKey { case id, name, order, genre, minEnergy, maxEnergy, likedOnly, limit }
+
     static var starters: [SmartPlaylist] {
         [SmartPlaylist(name: "Most Played", order: .mostPlayed), SmartPlaylist(name: "Recently Added", order: .recentlyAdded),
          SmartPlaylist(name: "Forgotten Songs", order: .notPlayedLately)]
     }
 
     func songs(from library: [Song], now: Date = Date()) -> [Song] {
-        let pool = library.filter { s in
-            if s.unplayable || (likedOnly && !s.liked) || !DJPlanner.matches(s, genre: genre) { return false }
+        let wanted = DJPlanner.tidy(genre: genre)
+        let pool = library.filter { s -> Bool in
+            if s.unplayable || (likedOnly && !s.liked) { return false }
             if minEnergy > 1 || maxEnergy < 5 {
                 guard let e = s.energy, e >= minEnergy, e <= maxEnergy else { return false }
             }
-            return true
+            return wanted.isEmpty || (s.genre?.lowercased().contains(wanted) ?? false)
         }
         let picked: [Song]
         switch order {
@@ -151,8 +170,82 @@ struct SmartPlaylist: Codable, Identifiable, Hashable {
             let cutoff = now.addingTimeInterval(-14 * 86400)
             picked = pool.filter { ($0.lastPlayed ?? .distantFuture) < cutoff }.sorted { ($0.lastPlayed ?? now) < ($1.lastPlayed ?? now) }
         }
-        return Array(picked.prefix(limit))
+        return Array(picked.prefix(max(0, limit)))
     }
 }
 
 enum RepeatMode: String, Codable, CaseIterable { case off, all, one }
+
+// MARK: Reading saved data
+
+// Files from older and newer versions must always open, so every field with a default is allowed to be missing.
+// These sit in extensions to keep the usual initialisers. A new field also goes in its `CodingKeys`.
+
+extension Song {
+    init(from decoder: Decoder) throws {
+        let r = try SafeReader(decoder, CodingKeys.self)
+        id = try r.need(.id)
+        title = r.value(.title, or: "Unknown song")
+        artist = r.value(.artist, or: "")
+        duration = r.maybe(.duration)
+        genre = r.maybe(.genre)
+        let level: Int? = r.maybe(.energy)
+        energy = level.map { min(5, max(1, $0)) }
+        liked = r.value(.liked, or: false)
+        addedAt = r.value(.addedAt, or: Date())
+        playCount = max(0, r.value(.playCount, or: 0))
+        skipCount = max(0, r.value(.skipCount, or: 0))
+        lastPlayed = r.maybe(.lastPlayed)
+        unplayable = r.value(.unplayable, or: false)
+        taste = min(3, max(-3, r.value(.taste, or: 0)))
+        lyricsOffset = r.value(.lyricsOffset, or: 0)
+        refreshedAt = r.value(.refreshedAt, or: Date())
+    }
+}
+
+extension Playlist {
+    init(from decoder: Decoder) throws {
+        let r = try SafeReader(decoder, CodingKeys.self)
+        id = r.value(.id, or: UUID())
+        name = r.value(.name, or: "Playlist")
+        songIDs = r.list(.songIDs) ?? []
+        createdAt = r.value(.createdAt, or: Date())
+        source = r.maybe(.source)
+        sourceURL = r.maybe(.sourceURL)
+    }
+}
+
+extension DJSection {
+    init(from decoder: Decoder) throws {
+        let r = try SafeReader(decoder, CodingKeys.self)
+        id = r.value(.id, or: UUID())
+        name = r.value(.name, or: "Section")
+        isOn = r.value(.isOn, or: true)
+        minutes = min(600, max(1, r.value(.minutes, or: 20)))
+        energy = min(5, max(1, r.value(.energy, or: 3)))
+        genre = r.value(.genre, or: "")
+        familiarity = min(1, max(0, r.value(.familiarity, or: 0.5)))
+    }
+}
+
+extension Taste {
+    init(from decoder: Decoder) throws {
+        let r = try SafeReader(decoder, CodingKeys.self)
+        artists = r.table(.artists)
+        genres = r.table(.genres)
+    }
+}
+
+extension SmartPlaylist {
+    init(from decoder: Decoder) throws {
+        let r = try SafeReader(decoder, CodingKeys.self)
+        id = r.value(.id, or: UUID())
+        name = r.value(.name, or: "Smart Playlist")
+        order = r.value(.order, or: .recentlyAdded)
+        genre = r.value(.genre, or: "")
+        minEnergy = r.value(.minEnergy, or: 1)
+        maxEnergy = r.value(.maxEnergy, or: 5)
+        likedOnly = r.value(.likedOnly, or: false)
+        limit = max(1, r.value(.limit, or: 50))
+    }
+}

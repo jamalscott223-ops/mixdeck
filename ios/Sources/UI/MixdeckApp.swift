@@ -34,14 +34,24 @@ struct MixdeckApp: App {
     }
 }
 
-/// Where the one YouTube video should be drawn, in screen coordinates. Now Playing and the mini-player each
-/// report their own spot, so the one sliding away can't drag the video with it.
+/// Where the one YouTube video is drawn. Now Playing always puts it in the same place, so that spot is worked out
+/// rather than measured: a page that is still sliding in can't drag the video with it.
 @MainActor @Observable
 final class VideoPlacement {
-    var docked = CGRect(x: 0, y: 0, width: 200, height: 200)
-    var full: CGRect?
-    /// The root view's own corner, which sits below the status bar.
-    var origin = CGPoint.zero
+    /// Height of the bar above the video in Now Playing.
+    static let headerHeight: CGFloat = 52
+
+    /// The app's own area in screen coordinates. It starts below the status bar.
+    var bounds = CGRect.zero
+    /// The mini-player's video spot in screen coordinates. Nil until it has been on screen.
+    var docked: CGRect?
+
+    /// The spots below are measured from the corner of the app's area.
+    var full: CGRect {
+        let width = max(200, bounds.width)
+        return CGRect(x: 0, y: Self.headerHeight, width: width, height: max(200, (width * 9 / 16).rounded()))
+    }
+    var mini: CGRect? { docked?.offsetBy(dx: -bounds.minX, dy: -bounds.minY) }
 }
 
 struct RootView: View {
@@ -49,16 +59,27 @@ struct RootView: View {
     @Environment(WebPlayer.self) private var player
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var placement = VideoPlacement()
+    @State private var panels = Panels()
 
-    private var showsVideo: Bool { app.currentSong != nil && (app.showsNowPlaying || player.isPlaying || player.needsTap) }
+    private var showsVideo: Bool {
+        guard app.currentSong != nil else { return false }
+        return app.showsNowPlaying || (player.isPlaying || player.needsTap) && placement.docked != nil
+    }
 
+    /// While hidden, the video waits where Now Playing will show it, so it never flies in from the mini-player.
     private var videoFrame: CGRect {
-        let spot = app.showsNowPlaying ? placement.full ?? placement.docked : placement.docked
-        return spot.offsetBy(dx: -placement.origin.x, dy: -placement.origin.y)
+        guard showsVideo, !app.showsNowPlaying, let mini = placement.mini else { return placement.full }
+        return CGRect(x: mini.minX, y: mini.minY, width: max(200, mini.width), height: max(200, mini.height))
+    }
+
+    /// Slides well past the bottom edge, so nothing of the page is left when it is removed.
+    private var pageTransition: AnyTransition {
+        reduceMotion ? AnyTransition.opacity : AnyTransition.offset(y: placement.bounds.height + 200)
     }
 
     var body: some View {
         @Bindable var app = app
+        let video = videoFrame
         ZStack(alignment: .topLeading) {
             TabView(selection: $app.tab) {
                 tab(.home, "Home", "house") { HomeView() }
@@ -70,27 +91,31 @@ struct RootView: View {
 
             if app.showsNowPlaying {
                 NowPlayingView()
-                    .transition(reduceMotion ? .opacity : .move(edge: .bottom))
+                    .transition(pageTransition)
                     .zIndex(1)
             }
 
             // One player for the whole app: it moves between the mini-player and Now Playing without restarting.
+            // It is the topmost view, so nothing Mixdeck draws can cover it.
             PlayerSurface(webView: player.webView)
-                .frame(width: max(200, videoFrame.width), height: max(200, videoFrame.height))
-                .offset(x: videoFrame.minX, y: videoFrame.minY)
-                .opacity(showsVideo ? 1 : 0)
+                .frame(width: video.width, height: video.height)
+                .offset(x: video.minX, y: video.minY)
+                .animation(app.showsNowPlaying ? .easeOut(duration: 0.2) : nil) { $0.opacity(showsVideo ? 1 : 0) }
+                .transaction { if reduceMotion { $0.animation = nil } }
                 .allowsHitTesting(showsVideo)
                 .accessibilityHidden(!showsVideo)
                 .zIndex(2)
         }
-        .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { placement.origin = $0 }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { placement.bounds = $0 }
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy(duration: 0.32), value: app.showsNowPlaying)
         .onChange(of: app.showsNowPlaying) { _, open in
+            panels.close()
             // Now Playing is drawn over the tabs, so a search field underneath would keep its keyboard up.
             if open { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
         }
+        .onChange(of: app.tab) { panels.close() }
         .environment(placement)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.32), value: app.showsNowPlaying)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: showsVideo)
+        .environment(panels)
     }
 
     private func tab<Content: View>(_ id: AppModel.Tab, _ title: String, _ symbol: String, @ViewBuilder content: @escaping () -> Content) -> some View {
@@ -99,6 +124,7 @@ struct RootView: View {
             NavigationStack(path: path) {
                 content().navigationDestination(for: AppModel.Route.self) { RouteView(route: $0) }
             }
+            .overlay { PanelHost(isActive: app.tab == id && !app.showsNowPlaying) }
             .overlay(alignment: .bottom) { ToastView() }
             MiniPlayer(isActive: app.tab == id)
         }
@@ -145,12 +171,10 @@ struct PlayerSurface: UIViewRepresentable {
     func updateUIView(_ view: UIView, context: Context) {}
 }
 
-/// Marks the spot the video should fill.
+/// Marks the spot in the mini-player that the video should fill.
 struct VideoSlot: View {
-    enum Place { case docked, full }
-    let place: Place
-    var isActive = true
-    @Environment(AppModel.self) private var app
+    /// Each tab has its own mini-player. Only the one on screen places the video.
+    let isActive: Bool
     @Environment(VideoPlacement.self) private var placement
     @State private var frame = CGRect.zero
 
@@ -165,11 +189,7 @@ struct VideoSlot: View {
     }
 
     private func report(_ new: CGRect) {
-        guard new != .zero else { return }
-        switch place {
-        case .docked: if isActive { placement.docked = new }
-        case .full: if app.showsNowPlaying { placement.full = new }
-        }
+        if isActive, new.width > 0 { placement.docked = new }
     }
 }
 
@@ -190,57 +210,72 @@ struct MiniPlayer: View {
     }
 
     private func docked(_ song: Song) -> some View {
-        HStack(spacing: 14) {
-            VideoSlot(place: .docked, isActive: isActive).frame(width: 200, height: 200)
-            VStack(alignment: .leading, spacing: 4) {
-                Spacer(minLength: 0)
-                titles(song)
-                if player.needsTap { Text("Tap the video to start").font(.footnote).foregroundStyle(.secondary) }
-                else if let section = app.currentSection { Text(section.name).font(.footnote.weight(.medium)).foregroundStyle(Color.dj).lineLimit(1) }
-                Spacer(minLength: 0)
-                HStack(spacing: 6) {
+        HStack(spacing: Space.m) {
+            VideoSlot(isActive: isActive).frame(width: 200, height: 200)
+            VStack(alignment: .leading, spacing: Space.s) {
+                Button { app.showsNowPlaying = true } label: {
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        Image(systemName: "chevron.up").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                        titles(song, lines: 3)
+                        if player.needsTap {
+                            Text("Tap the video to start").font(.footnote).foregroundStyle(.accent)
+                        } else if let section = app.currentSection {
+                            Label(section.name, systemImage: "dial.medium").font(.footnote.weight(.medium)).foregroundStyle(.dj).lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(PressStyle())
+                .accessibilityLabel("\(song.title), \(song.artist)")
+                .accessibilityHint("Opens Now Playing")
+                HStack(spacing: Space.xs) {
                     PlayButton(size: .title)
                     IconButton(title: "Next song", symbol: "forward.fill") { app.skip() }
                 }
-                .font(.title3)
-                Spacer(minLength: 0)
+                .font(.title3).buttonStyle(.plain)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.trailing, 12)
-            .contentShape(.rect)
-            .onTapGesture { app.showsNowPlaying = true }
-            .accessibilityElement(children: .contain)
-            .accessibilityAction(named: "Open Now Playing") { app.showsNowPlaying = true }
+            .padding(.vertical, Space.m).padding(.trailing, Space.m)
         }
+        .frame(height: 200)
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
     private func bar(_ song: Song) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 0) {
             Button { app.showsNowPlaying = true } label: {
-                HStack(spacing: 12) {
-                    Artwork(url: song.thumbnail, width: 64)
+                HStack(spacing: Space.m) {
+                    Artwork(url: song.thumbnail, width: 71)
                     VStack(alignment: .leading, spacing: 1) {
-                        titles(song)
-                        if case .failed(let why) = player.status { Text(why).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                        titles(song, lines: 1)
+                        if case .failed(let why) = player.status { Text(why).font(.caption).foregroundStyle(.accent).lineLimit(2) }
                     }
                     Spacer(minLength: 0)
                 }
                 .contentShape(.rect)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressStyle())
             .accessibilityLabel("\(song.title), \(song.artist)")
+            .accessibilityValue(problem ?? "")
             .accessibilityHint("Opens Now Playing")
-            PlayButton(size: .title2)
+            HStack(spacing: 0) {
+                PlayButton(size: .title2)
+                IconButton(title: "Next song", symbol: "forward.fill") { app.skip() }
+            }
+            .font(.body).buttonStyle(.plain)
         }
-        .padding(.leading, 16).padding(.trailing, 8).padding(.vertical, 8)
+        .padding(.leading, Space.l).padding(.trailing, Space.s).padding(.vertical, Space.s)
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
     }
 
-    private func titles(_ song: Song) -> some View {
+    private var problem: String? { if case .failed(let why) = player.status { why } else { nil } }
+
+    private func titles(_ song: Song, lines: Int) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(song.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+            Text(song.title).font(.subheadline.weight(.semibold)).lineLimit(lines)
             Text(song.artist).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
         }
+        .multilineTextAlignment(.leading)
     }
 }

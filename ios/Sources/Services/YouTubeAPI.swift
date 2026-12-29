@@ -1,9 +1,29 @@
 import Foundation
 
+/// Told how far a playlist has been read: songs so far, and songs in total.
+typealias ImportProgress = @MainActor (Int, Int) -> Void
+
+/// Remembers recent searches, so asking for the same words again doesn't use up another one.
+actor SearchMemory {
+    static let shared = SearchMemory()
+    private var saved: [String: (videos: [VideoCandidate], date: Date)] = [:]
+
+    func videos(for words: String) -> [VideoCandidate]? {
+        guard let old = saved[words], old.date > Date().addingTimeInterval(-6 * 3600) else { return nil }
+        return old.videos
+    }
+    func keep(_ videos: [VideoCandidate], for words: String) {
+        if saved.count >= 300 { saved = [:] }
+        saved[words] = (videos: videos, date: Date())
+    }
+}
+
 /// The official YouTube Data API, plus YouTube's public oEmbed endpoint for titles.
 struct YouTubeAPI {
     var key: () -> String? = { Keychain.get(.youtubeKey) }
     var send: HTTPSend = Net.live
+    /// Set in the app, where searches are remembered and counted. Tests leave it out.
+    var memory: SearchMemory?
     private let base = "https://www.googleapis.com/youtube/v3/"
 
     private struct ErrorBody: Decodable {
@@ -15,15 +35,22 @@ struct YouTubeAPI {
         guard let key = key(), !key.isEmpty else { throw AppError.needsYouTubeKey }
         var q = query
         q["key"] = key
-        let (data, http) = try await send(URLRequest(url: Net.url(base + path, q)))
+        let (data, http) = try await Net.patient(URLRequest(url: Net.url(base + path, q)), with: send, isBusy: Self.isBusy)
         guard http.statusCode == 200 else { throw Self.error(status: http.statusCode, data: data) }
         do { return try JSONDecoder().decode(T.self, from: data) } catch { throw AppError.message("YouTube sent a reply Mixdeck couldn’t read.") }
+    }
+
+    /// Only the limit per minute is worth waiting for. The daily one is not.
+    private static func isBusy(_ status: Int, _ body: Data) -> Bool {
+        if status == 429 || status == 403 { return String(decoding: body, as: UTF8.self).contains("per minute") }
+        return Net.busy(status, body)
     }
 
     static func error(status: Int, data: Data) -> AppError {
         let body = try? JSONDecoder().decode(ErrorBody.self, from: data)
         let reason = body?.error.errors?.first?.reason ?? ""
         let message = (body?.error.message ?? "Error \(status)").replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        if message.contains("per minute") { return .message("YouTube is limiting requests. Try again in a minute.") }
         switch reason {
         case "quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded", "userRateLimitExceeded": return .searchLimit
         case "playlistItemsNotAccessible": return .privatePlaylist("YouTube")
@@ -49,16 +76,34 @@ struct YouTubeAPI {
 
     /// One call from the daily allowance of 100, plus one cheap call for lengths.
     func search(_ text: String, limit: Int = 25) async throws -> [VideoCandidate] {
-        let found: SearchReply = try await call("search", ["part": "snippet", "type": "video", "videoEmbeddable": "true", "videoCategoryId": "10", "maxResults": "\(limit)", "q": text])
+        let words = "\(limit) \(text.lowercased())"
+        if let old = await memory?.videos(for: words) { return old }
+        let found: SearchReply
+        do {
+            found = try await call("search", ["part": "snippet", "type": "video", "videoEmbeddable": "true", "videoCategoryId": "10", "maxResults": "\(limit)", "q": text])
+        } catch AppError.searchLimit {
+            if memory != nil { SearchBudget.useUp() }
+            throw AppError.searchLimit
+        }
+        if memory != nil { SearchBudget.use() }
         let ids = found.items.compactMap(\.id.videoId)
         guard !ids.isEmpty else { return [] }
-        let details = (try? await videos(ids)) ?? [:]
-        return found.items.compactMap { item in
+        let details = try? await videos(ids)
+        let results = found.items.compactMap { item -> VideoCandidate? in
             guard let id = item.id.videoId else { return nil }
-            let length = details[id]?.duration
+            let length = details?[id]?.duration
             if let length, length < 45 { return nil }   // Shorts and teasers
             return VideoCandidate(id: id, title: Self.plain(item.snippet.title), channel: Self.plain(item.snippet.channelTitle ?? ""), duration: length)
         }
+        // Without lengths the results are usable but not worth keeping.
+        if details != nil { await memory?.keep(results, for: words) }
+        try Task.checkCancellation()
+        return results
+    }
+
+    /// Asks for one video, the cheapest question there is, to see whether the key works.
+    func checkKey() async throws {
+        let _: VideosReply = try await call("videos", ["part": "id", "id": "jNQXAC9IVRw"])
     }
 
     /// Details for up to any number of videos, 50 per call.
@@ -74,13 +119,19 @@ struct YouTubeAPI {
         return out
     }
 
-    /// A single video's title without needing a key.
+    /// A single video's title without needing a key. Throws when it can't be played here.
     func title(of id: String) async throws -> VideoCandidate {
+        guard let video = try await lookUp(id) else { throw AppError.message("That video is private, deleted, or can’t be played in other apps.") }
+        return video
+    }
+
+    /// Nil when the video is private, deleted or blocked. Throws only when YouTube couldn't be asked.
+    func lookUp(_ id: String) async throws -> VideoCandidate? {
         struct Reply: Decodable { let title: String; let author_name: String }
-        let (data, http) = try await send(URLRequest(url: Net.url("https://www.youtube.com/oembed", ["format": "json", "url": "https://www.youtube.com/watch?v=\(id)"])))
-        guard http.statusCode == 200, let r = try? JSONDecoder().decode(Reply.self, from: data) else {
-            throw AppError.message("That video is private, deleted, or can’t be played in other apps.")
-        }
+        let url = Net.url("https://www.youtube.com/oembed", ["format": "json", "url": "https://www.youtube.com/watch?v=\(id)"])
+        let (data, http) = try await Net.patient(URLRequest(url: url), with: send)
+        if http.statusCode == 429 { throw AppError.message("YouTube is limiting requests. Try again in a minute.") }
+        guard http.statusCode == 200, let r = try? JSONDecoder().decode(Reply.self, from: data) else { return nil }
         return VideoCandidate(id: id, title: r.title, channel: r.author_name)
     }
 
@@ -92,11 +143,12 @@ struct YouTubeAPI {
         return (try? JSONDecoder().decode(Reply.self, from: data))?.title
     }
 
-    func playlist(_ id: String) async throws -> ImportedPlaylist {
+    func playlist(_ id: String, progress: ImportProgress = { _, _ in }) async throws -> ImportedPlaylist {
         struct Lists: Decodable { struct Item: Decodable { let snippet: Snippet }; let items: [Item] }
         struct Items: Decodable {
             struct Item: Decodable { struct Details: Decodable { let videoId: String }; let snippet: Snippet; let contentDetails: Details }
-            let nextPageToken: String?; let items: [Item]
+            struct Info: Decodable { let totalResults: Int? }
+            let nextPageToken: String?; let pageInfo: Info?; let items: [Item]
         }
         var ids: [String] = []
         var page: String?
@@ -106,6 +158,7 @@ struct YouTubeAPI {
             let reply: Items = try await call("playlistItems", q)
             ids += reply.items.map(\.contentDetails.videoId)
             page = reply.nextPageToken
+            await progress(ids.count, max(ids.count, reply.pageInfo?.totalResults ?? 0))
         } while page != nil && ids.count < 5000
         guard !ids.isEmpty else { throw AppError.emptyPlaylist }
         let name: Lists? = try? await call("playlists", ["part": "snippet", "id": id])
@@ -132,9 +185,16 @@ struct YouTubeAPI {
 
     /// "PT1H2M3S" to seconds.
     static func seconds(_ iso: String) -> Double? {
-        guard let m = iso.wholeMatch(of: #/P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?/#) else { return nil }
-        func n(_ s: Substring?) -> Double { s.flatMap { Double($0) } ?? 0 }
-        return n(m.1) * 86400 + n(m.2) * 3600 + n(m.3) * 60 + n(m.4)
+        guard iso.first == "P" else { return nil }
+        let units: [Character: Double] = ["W": 604_800, "D": 86_400, "H": 3600, "M": 60, "S": 1]
+        var total = 0.0, digits = ""
+        for c in iso.dropFirst() where c != "T" {
+            if c.isNumber { digits.append(c); continue }
+            guard let unit = units[c], let n = Double(digits) else { return nil }
+            total += n * unit
+            digits = ""
+        }
+        return digits.isEmpty ? total : nil
     }
 
     /// The search endpoint returns titles with HTML entities.

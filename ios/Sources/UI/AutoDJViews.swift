@@ -8,9 +8,10 @@ struct AutoDJView: View {
 
     var body: some View {
         List {
-            Section { DJSwitch().padding(.vertical, 4) }
-            if library.data.library.isEmpty { empty }
-            else {
+            Section { DJSwitch().padding(.vertical, Space.s) }.listRowBackground(Color.dj.opacity(0.14))
+            if library.data.library.isEmpty {
+                empty
+            } else {
                 switch app.dj {
                 case .off: DJSetup()
                 case .reviewing: DJPlan()
@@ -21,14 +22,13 @@ struct AutoDJView: View {
         .navigationTitle("Auto DJ")
         .environment(\.editMode, $editing)
         .toolbar {
-            if app.dj != .running, !library.data.library.isEmpty {
-                Button(editing.isEditing ? "Done" : "Edit") { withAnimation { editing = editing.isEditing ? .inactive : .active } }
-            }
+            if !library.data.library.isEmpty { EditToggle(editing: $editing) }
         }
-        .safeAreaInset(edge: .bottom) {
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             if app.dj == .reviewing, !library.data.library.isEmpty { startBar }
         }
         .onChange(of: app.dj) { editing = .inactive }
+        .sensoryFeedback(trigger: app.dj) { _, now in now == .running ? SensoryFeedback.success : nil }
     }
 
     private var empty: some View {
@@ -42,19 +42,77 @@ struct AutoDJView: View {
     }
 
     private var startBar: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: Space.s) {
             Button { app.startSet() } label: { Label("Start Set", systemImage: "play.fill") }
                 .buttonStyle(BigButtonStyle(color: .dj))
                 .disabled(app.plannedCount == 0)
                 .accessibilityIdentifier("startSetButton")
-            Text(summary).font(.footnote).foregroundStyle(.secondary)
+            Text(summary).font(.footnote).foregroundStyle(.secondary).monospacedDigit()
         }
-        .padding(.horizontal, 20).padding(.vertical, 10)
+        .padding(.horizontal, Space.margin).padding(.vertical, Space.m)
+        .frame(maxWidth: .infinity)
         .background(.bar)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
     }
     private var summary: String {
-        let seconds = app.plan.flatMap(\.items).reduce(0) { $0 + (library.song($1.songID)?.plannedDuration ?? 0) }
+        let seconds = length(of: app.plan.flatMap(\.items), in: library)
         return "\(countOfSongs(app.plannedCount)), about \(spokenLength(seconds))"
+    }
+}
+
+@MainActor
+private func length(of items: [QueueItem], in library: Library) -> Double {
+    items.reduce(0) { $0 + (library.song($1.songID)?.plannedDuration ?? 0) }
+}
+
+private struct EditToggle: View {
+    @Binding var editing: EditMode
+    var body: some View {
+        Button(editing.isEditing ? "Done" : "Edit") { withAnimation { editing = editing.isEditing ? .inactive : .active } }
+    }
+}
+
+/// A section header with a name people can scan for and a quieter detail beside it.
+private struct SetHeader: View {
+    let title: String
+    var detail: String?
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title).font(.headline).foregroundStyle(.primary)
+            Spacer(minLength: Space.s)
+            if let detail { Text(detail).font(.subheadline).foregroundStyle(.secondary).monospacedDigit() }
+        }
+        .textCase(nil)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// The set at a glance: each section is as wide as its time and as tall as its energy.
+private struct SetShape: View {
+    let sections: [DJSection]
+    /// The section that is on. The others fade back.
+    var current: UUID?
+
+    var body: some View {
+        let total = CGFloat(max(1, sections.reduce(0) { $0 + $1.minutes }))
+        let gaps = CGFloat(max(0, sections.count - 1)) * 3
+        GeometryReader { geo in
+            let room = max(0, geo.size.width - gaps)
+            HStack(alignment: .bottom, spacing: 3) {
+                ForEach(sections) { s in
+                    RoundedRectangle(cornerRadius: 5)
+                        .fill(Color.dj.opacity(current == nil || current == s.id ? 0.9 : 0.3))
+                        .frame(width: room * CGFloat(s.minutes) / total, height: geo.size.height * CGFloat(s.energy) / 5)
+                }
+            }
+            .frame(maxHeight: .infinity, alignment: .bottom)
+        }
+        .frame(height: 48)
+        .padding(.vertical, Space.xs)
+        .accessibilityElement()
+        .accessibilityLabel("Shape of the set")
+        .accessibilityValue(sections.map { "\($0.name), \($0.minutes) minutes, level \($0.energy) of 5" }.joined(separator: ". "))
     }
 }
 
@@ -64,7 +122,10 @@ private struct DJSetup: View {
     @Environment(Library.self) private var library
 
     var body: some View {
+        let on = library.data.sections.filter(\.isOn)
+        let minutes = on.reduce(0) { $0 + $1.minutes }
         Section {
+            if !on.isEmpty { SetShape(sections: on) }
             ForEach(library.data.sections) { SectionRow(section: $0) }
                 .onMove { library.data.sections.move(fromOffsets: $0, toOffset: $1) }
                 .onDelete { library.data.sections.remove(atOffsets: $0) }
@@ -74,10 +135,9 @@ private struct DJSetup: View {
                 app.open(.section(new.id))
             }
         } header: {
-            Text("Sections")
+            SetHeader(title: "Sections", detail: on.isEmpty ? nil : spokenLength(Double(minutes) * 60))
         } footer: {
-            let on = library.data.sections.filter(\.isOn)
-            Text(on.isEmpty ? "Turn on at least one section to plan a set." : "Plays top to bottom, about \(on.reduce(0) { $0 + $1.minutes }) minutes. Turn on Auto DJ to see the songs before anything plays.")
+            Text(on.isEmpty ? "Turn on at least one section to plan a set." : "Plays from top to bottom. Turn on Auto DJ to see the songs before anything plays.")
         }
     }
 }
@@ -88,17 +148,20 @@ private struct SectionRow: View {
     @Environment(Library.self) private var library
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: Space.m) {
             Button { app.open(.section(section.id)) } label: {
-                HStack(spacing: 14) {
+                HStack(spacing: Space.l) {
                     EnergyMeter(level: section.energy).frame(width: 24)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(section.name).font(.headline)
+                        Text(section.name).font(.body.weight(.semibold))
                         Text(detail).font(.subheadline).foregroundStyle(.secondary)
                     }
+                    .multilineTextAlignment(.leading)
                     Spacer(minLength: 0)
                 }
+                .frame(minHeight: 44)
                 .contentShape(.rect)
+                .opacity(section.isOn ? 1 : 0.55)
             }
             .buttonStyle(.plain)
             .accessibilityHint("Edits this section")
@@ -107,12 +170,11 @@ private struct SectionRow: View {
             }))
             .labelsHidden().tint(.dj)
         }
-        .opacity(section.isOn ? 1 : 0.6)
     }
 
     private var detail: String {
         let mix = section.familiarity >= 0.8 ? "Familiar" : section.familiarity <= 0.2 ? "New songs" : "Mixed"
-        return ["\(section.minutes) min", section.genre.isEmpty ? nil : section.genre, mix].compactMap { $0 }.joined(separator: " · ")
+        return ["\(section.minutes) min", section.genre.isEmpty ? nil : section.genre.capitalized, mix].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -124,14 +186,16 @@ struct SectionsList: View {
         List {
             DJSetup()
             switch app.dj {
-            case .reviewing: Section { Button("Plan Again With These Sections") { app.replan(); dismiss() } } footer: { Text("Replaces the planned set, including your edits to it.") }
-            case .running: Section { Button("Rebuild the Rest of the Set") { app.refreshSet(); dismiss() } } footer: { Text("Songs you queued yourself stay.") }
+            case .reviewing:
+                Section { Button("Plan Again With These Sections") { app.replan(); dismiss() } } footer: { Text("Replaces the planned set, including your edits to it.") }
+            case .running:
+                Section { Button("Rebuild the Rest of the Set") { app.refreshSet(); dismiss() } } footer: { Text("Songs you queued yourself stay.") }
             case .off: EmptyView()
             }
         }
         .navigationTitle("Sections")
         .environment(\.editMode, $editing)
-        .toolbar { Button(editing.isEditing ? "Done" : "Edit") { withAnimation { editing = editing.isEditing ? .inactive : .active } } }
+        .toolbar { EditToggle(editing: $editing) }
     }
 }
 
@@ -141,6 +205,9 @@ struct SectionEditor: View {
     @Environment(Library.self) private var library
     @Environment(\.dismiss) private var dismiss
     @State private var confirming = false
+    // Counted once per change of genre, because both look at the whole library.
+    @State private var genres: [String] = []
+    @State private var fits = 0
 
     private var index: Int? { library.data.sections.firstIndex { $0.id == id } }
     private func bind<T>(_ key: WritableKeyPath<DJSection, T>, _ fallback: T) -> Binding<T> {
@@ -159,31 +226,19 @@ struct SectionEditor: View {
     private func form(_ section: DJSection) -> some View {
         Form {
             Section {
-                TextField("Name", text: bind(\.name, "")).font(.headline)
+                TextField("Name", text: bind(\.name, "")).font(.title3.bold()).submitLabel(.done)
                 Toggle("Use in sets", isOn: bind(\.isOn, true)).tint(.dj)
+                Stepper("\(section.minutes) minutes", value: bind(\.minutes, 20), in: 5...180, step: 5).monospacedDigit()
             }
-            Section("Length") {
-                Stepper("\(section.minutes) minutes", value: bind(\.minutes, 20), in: 5...180, step: 5)
+            energy(section)
+            genre
+            familiarity(section)
+            Section {
+                LabeledContent("Songs that fit", value: fits, format: .number)
+            } footer: {
+                if fits == 0 { Text("No song in your library has this genre yet. Try another, or leave it empty for any genre.") }
             }
             Section {
-                Picker("Energy", selection: bind(\.energy, 3)) { ForEach(1...5, id: \.self) { Text("\($0)").tag($0) } }.pickerStyle(.segmented)
-            } header: { Text("Energy") } footer: { Text("1 is calm, 5 is intense. Mixdeck estimates each song from its genre; you can correct it in Song Details.") }
-            Section {
-                TextField("Any genre", text: bind(\.genre, "")).autocorrectionDisabled()
-                if !genres.isEmpty {
-                    Menu("Choose From Your Library") {
-                        Button("Any genre") { bind(\.genre, "").wrappedValue = "" }
-                        ForEach(genres, id: \.self) { g in Button(g.capitalized) { bind(\.genre, "").wrappedValue = g } }
-                    }
-                }
-            } header: { Text("Genre") }
-            Section {
-                Slider(value: bind(\.familiarity, 0.5), in: 0...1, step: 0.1) { Text("Familiar songs") } minimumValueLabel: { Text("New").font(.footnote) } maximumValueLabel: { Text("Familiar").font(.footnote) }
-                    .tint(.dj)
-                    .accessibilityValue("\(Int((section.familiarity * 100).rounded())) percent familiar")
-            } header: { Text("Familiar or new") } footer: { Text("Familiar means liked or played at least twice. New means songs in your library you haven’t got to know yet.") }
-            Section {
-                LabeledContent("Songs that fit", value: "\(library.librarySongs.filter { !$0.unplayable && DJPlanner.matches($0, genre: section.genre) }.count)")
                 Button("Delete Section", role: .destructive) { confirming = true }
                     .alert("Delete “\(section.name)”?", isPresented: $confirming) {
                         Button("Cancel", role: .cancel) {}
@@ -193,10 +248,60 @@ struct SectionEditor: View {
         }
         .navigationTitle(section.name.isEmpty ? "Section" : section.name)
         .navigationBarTitleDisplayMode(.inline)
+        .scrollDismissesKeyboard(.interactively)
+        .task(id: section.genre) { count(section.genre) }
     }
 
-    private var genres: [String] {
-        Dictionary(grouping: library.librarySongs.compactMap { $0.genre?.lowercased() }, by: { $0 }).sorted { ($1.value.count, $0.key) < ($0.value.count, $1.key) }.prefix(20).map(\.key)
+    private func energy(_ section: DJSection) -> some View {
+        Section {
+            LabeledContent("Energy") {
+                HStack(spacing: Space.s) {
+                    Text(Self.word(section.energy))
+                    EnergyMeter(level: section.energy).accessibilityHidden(true)
+                }
+            }
+            Picker("Energy", selection: bind(\.energy, 3)) { ForEach(1...5, id: \.self) { Text("\($0)").tag($0) } }.pickerStyle(.segmented)
+        } footer: {
+            Text("Mixdeck estimates each song’s energy from its genre. You can correct it in Song Details.")
+        }
+    }
+    private static func word(_ energy: Int) -> String {
+        switch energy {
+        case ...1: "Calm"
+        case 2: "Easy"
+        case 3: "Steady"
+        case 4: "Lively"
+        default: "Intense"
+        }
+    }
+
+    private var genre: some View {
+        Section {
+            TextField("Any genre", text: bind(\.genre, "")).autocorrectionDisabled().submitLabel(.done)
+            if !genres.isEmpty {
+                Menu("Choose From Your Library") {
+                    Button("Any genre") { bind(\.genre, "").wrappedValue = "" }
+                    ForEach(genres, id: \.self) { g in Button(g.capitalized) { bind(\.genre, "").wrappedValue = g } }
+                }
+            }
+        } header: { Text("Genre") }
+    }
+
+    private func familiarity(_ section: DJSection) -> some View {
+        Section {
+            Slider(value: bind(\.familiarity, 0.5), in: 0...1, step: 0.1) { Text("Familiar songs") } minimumValueLabel: { Text("New").font(.footnote) } maximumValueLabel: { Text("Familiar").font(.footnote) }
+                .tint(.dj)
+                .accessibilityValue("\(Int((section.familiarity * 100).rounded())) percent familiar")
+        } header: { Text("Familiar or new") } footer: { Text("Familiar means liked or played at least twice. New means songs in your library you haven’t got to know yet.") }
+    }
+
+    private func count(_ genre: String) {
+        let songs = library.librarySongs
+        fits = songs.filter { !$0.unplayable && DJPlanner.matches($0, genre: genre) }.count
+        guard genres.isEmpty else { return }
+        var found: [String: Int] = [:]
+        for s in songs { if let g = s.genre?.lowercased(), !g.isEmpty { found[g, default: 0] += 1 } }
+        genres = found.sorted { ($1.value, $0.key) < ($0.value, $1.key) }.prefix(20).map(\.key)
     }
 }
 
@@ -207,11 +312,16 @@ private struct DJPlan: View {
 
     var body: some View {
         Section {
-            Button("Plan a Different Set", systemImage: "arrow.triangle.2.circlepath") { app.replan() }
+            if !app.plan.isEmpty { SetShape(sections: app.plan.map(\.section)) }
+            Button("Plan a Different Set", systemImage: "arrow.triangle.2.circlepath") { withAnimation { app.replan() } }
             Button("Edit Sections", systemImage: "slider.horizontal.3") { app.open(.sections) }
-        } footer: { Text("Nothing plays until you tap Start Set. Swipe a song for options, or tap Edit to reorder.") }
+        } header: {
+            SetHeader(title: "Your Set")
+        } footer: {
+            Text("Nothing plays until you tap Start Set. Swap a song with its arrows, swipe left to remove it, or tap Edit to reorder.")
+        }
         if app.plan.isEmpty {
-            Section { ContentUnavailableView("No sections are on", systemImage: "dial.medium", description: Text("Turn on at least one section.")) }
+            Section { ContentUnavailableView("No sections are on", systemImage: "dial.medium", description: Text("Turn on at least one under Edit Sections.")) }
         }
         ForEach(app.plan) { block in
             Section {
@@ -220,30 +330,35 @@ private struct DJPlan: View {
                     .onDelete { offsets in edit(block.id) { $0.remove(atOffsets: offsets) } }
                 Button("Add Songs", systemImage: "plus") { app.open(.addToPlan(block.id)) }
             } header: {
-                HStack { Text(block.section.name); Spacer(); Text("\(block.section.minutes) min") }
+                SetHeader(title: block.section.name, detail: "\(minutes(block)) of \(block.section.minutes) min")
             } footer: {
                 if block.isShort { Text("There aren’t enough matching songs to fill this section.") }
             }
         }
     }
 
-    @ViewBuilder private func row(_ item: QueueItem, in block: UUID) -> some View {
-        if let song = library.song(item.songID) {
-            HStack(spacing: 12) {
+    private func minutes(_ block: PlannedBlock) -> Int { Int((length(of: block.items, in: library) / 60).rounded()) }
+
+    private func row(_ item: QueueItem, in block: UUID) -> some View {
+        let song = library.songOrUnknown(item.songID)
+        return HStack(spacing: Space.s) {
+            HStack(spacing: Space.m) {
                 Artwork(url: song.thumbnail, width: 64)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(song.title).lineLimit(2)
+                    Text(song.title).font(.body).lineLimit(2)
                     Text(song.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
                 if let e = song.energy { EnergyMeter(level: e) }
             }
             .accessibilityElement(children: .combine)
-            .swipeActions(edge: .leading) { Button("Swap", systemImage: "arrow.left.arrow.right") { app.swapPlanned(item, in: block) }.tint(.dj) }
-            .contextMenu {
-                Button("Swap for Another Song", systemImage: "arrow.left.arrow.right") { app.swapPlanned(item, in: block) }
-                Button("Remove", systemImage: "minus.circle", role: .destructive) { edit(block) { $0.removeAll { $0.id == item.id } } }
-            }
+            Button { app.swapPlanned(item, in: block) } label: { Image(systemName: "arrow.left.arrow.right").controlTarget() }
+                .buttonStyle(.borderless).tint(.dj)
+                .accessibilityLabel("Swap \(song.title) for another song")
+        }
+        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 8))
+        .swipeActions(edge: .trailing) {
+            Button("Delete", systemImage: "trash", role: .destructive) { edit(block) { $0.removeAll { $0.id == item.id } } }
         }
     }
 
@@ -258,19 +373,41 @@ private struct DJRunning: View {
     @Environment(Library.self) private var library
 
     var body: some View {
+        let next = app.queue.upNext
+        let on = library.data.sections.filter(\.isOn)
         Section {
-            LabeledContent("Playing now", value: app.currentSection?.name ?? "Your queue")
-            Button("Skip to Next Section", systemImage: "forward.end") { app.skipSection() }.disabled(!app.canSkipSection)
-            Button("Edit Sections", systemImage: "slider.horizontal.3") { app.open(.sections) }
-        } footer: { Text("Turning Auto DJ off keeps the queue as it is and stops adding songs.") }
-        Section("Up Next") {
-            ForEach(app.queue.upNext) { item in
-                SongRow(song: library.songOrUnknown(item.songID), note: sectionName(item)) { app.jump(to: item) }
+            VStack(alignment: .leading, spacing: Space.m) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Playing now").font(.subheadline).foregroundStyle(.secondary)
+                    Text(app.currentSection?.name ?? "Your queue").font(.title2.bold())
+                }
+                .accessibilityElement(children: .combine)
+                if !on.isEmpty { SetShape(sections: on, current: app.currentSection?.id) }
+                HStack(spacing: Space.s) {
+                    Button("Skip to Next Section", systemImage: "forward.end") { app.skipSection() }
+                        .buttonStyle(.bordered).disabled(!app.canSkipSection)
+                    Spacer(minLength: 0)
+                    IconButton(title: "Edit Sections", symbol: "slider.horizontal.3") { app.open(.sections) }.buttonStyle(.borderless)
+                }
+                .tint(.dj)
             }
-            .onMove { app.queue.moveUpNext(from: $0, to: $1) }
-            .onDelete { offsets in let next = app.queue.upNext; app.queue.remove(Set(offsets.map { next[$0].id })) }
-            if app.queue.upNext.isEmpty { Text("More songs are added as this one ends.").foregroundStyle(.secondary) }
+            .padding(.vertical, Space.xs)
+        } footer: { Text("Turning Auto DJ off keeps the queue as it is and stops adding songs.") }
+        Section {
+            ForEach(next) { row($0) }
+                .onMove { app.queue.moveUpNext(from: $0, to: $1) }
+                .onDelete { offsets in app.queue.remove(Set(offsets.map { next[$0].id })) }
+            if next.isEmpty { Text("More songs are added as this one ends.").foregroundStyle(.secondary) }
+        } header: {
+            SetHeader(title: "Up Next", detail: next.isEmpty ? nil : countOfSongs(next.count))
         }
+    }
+
+    private func row(_ item: QueueItem) -> some View {
+        SongRow(song: library.songOrUnknown(item.songID), note: sectionName(item)) { app.jump(to: item) }
+            .swipeActions(edge: .trailing) {
+                Button("Delete", systemImage: "trash", role: .destructive) { app.queue.remove([item.id]) }
+            }
     }
     private func sectionName(_ item: QueueItem) -> String { library.data.sections.first { $0.id == item.djSection }?.name ?? "Added by you" }
 }

@@ -7,7 +7,30 @@ struct ImportRow: Codable, Identifiable, Hashable {
     var state: State = .waiting
     var candidates: [VideoCandidate] = []
     var chosen: VideoCandidate?
+    /// The ID of a video that was chosen before its details got too old to keep.
+    var kept: String?
     var id: UUID { track.id }
+
+    enum CodingKeys: String, CodingKey { case track, state, candidates, chosen, kept }
+
+    /// False when the video is already known, so only its details have to be read.
+    var needsSearch: Bool { track.videoID == nil && kept == nil }
+
+    /// The same song without anything YouTube said about it, except which video it was.
+    func withoutDetails() -> ImportRow {
+        var row = self
+        // An unconfirmed match is searched for again. A song that wasn't found stays that way until the user tries it.
+        row.kept = state == .review ? nil : chosen?.id ?? kept
+        row.candidates = []
+        row.chosen = nil
+        if state == .matched || state == .review { row.state = .waiting }
+        if track.videoID != nil {
+            row.track.title = "YouTube video"
+            row.track.artist = ""
+            row.track.duration = nil
+        }
+        return row
+    }
 }
 
 /// An import in progress. Saved with the library, so it survives closing the app or running out of searches.
@@ -19,31 +42,109 @@ struct ImportJob: Codable, Identifiable, Hashable {
     var rows: [ImportRow]
     var unavailable = 0
     var createdAt = Date()
+    /// When YouTube's details were last cleared or first read. No detail in this import is older.
+    var refreshedAt = Date()
+    /// Set when some songs were already added, so the rest can join the same playlist.
+    var playlistID: UUID?
+
+    enum CodingKeys: String, CodingKey { case id, name, source, url, rows, unavailable, createdAt, refreshedAt, playlistID }
 
     func count(_ state: ImportRow.State) -> Int { rows.reduce(0) { $0 + ($1.state == state ? 1 : 0) } }
     var isMatchingDone: Bool { !rows.contains { $0.state == .waiting } }
     var playable: [ImportRow] { rows.filter { $0.chosen != nil && $0.state != .skipped } }
+
+    /// YouTube asks apps not to keep its details for more than 30 days without checking them again. This forgets old ones
+    /// and sets their songs back to waiting. No import or song is dropped: chosen videos are kept by ID, which costs no
+    /// search to look up again, and skipped songs stay skipped.
+    static func withoutOldDetails(_ jobs: [ImportJob], now: Date = Date()) -> [ImportJob] {
+        let cutoff = now.addingTimeInterval(-25 * 86400)
+        return jobs.map { job -> ImportJob in
+            guard job.refreshedAt < cutoff else { return job }
+            var fresh = job
+            fresh.refreshedAt = now
+            fresh.rows = job.rows.map { $0.withoutDetails() }
+            return fresh
+        }
+    }
+}
+
+// MARK: Reading saved data
+
+// Tolerant like the rest of the library (see Models.swift): a missing or new field never drops an unfinished import.
+// A new field also goes in its `CodingKeys`.
+
+extension ImportRow {
+    init(from decoder: Decoder) throws {
+        let r = try SafeReader(decoder, CodingKeys.self)
+        track = try r.need(.track)
+        candidates = r.list(.candidates) ?? []
+        chosen = r.maybe(.chosen)
+        kept = r.maybe(.kept)
+        let saved: State = r.value(.state, or: .waiting)
+        // A match whose video could not be read is looked for again.
+        state = chosen == nil && (saved == .matched || saved == .review) ? .waiting : saved
+    }
+}
+
+extension ImportJob {
+    init(from decoder: Decoder) throws {
+        let r = try SafeReader(decoder, CodingKeys.self)
+        let created: Date = r.value(.createdAt, or: Date())
+        id = r.value(.id, or: UUID())
+        name = r.value(.name, or: "Imported Playlist")
+        source = r.value(.source, or: "a saved import")
+        url = r.maybe(.url)
+        rows = r.list(.rows) ?? []
+        unavailable = max(0, r.value(.unavailable, or: 0))
+        createdAt = created
+        refreshedAt = r.value(.refreshedAt, or: created)
+        playlistID = r.maybe(.playlistID)
+    }
+}
+
+/// Keeps an import matching while the user looks at other screens. One at a time, because imports share the day's searches.
+@MainActor
+enum MatchRunner {
+    private static var current: (job: UUID, task: Task<Void, Never>)?
+
+    static func start(_ id: UUID, in app: AppModel) {
+        if let now = current, now.job == id, !now.task.isCancelled, app.matching.contains(id) { return }
+        let before = current?.task
+        before?.cancel()
+        let task = Task {
+            if let before { await before.value }   // its last search has to wind down first
+            if !Task.isCancelled { await app.runMatching(id) }
+        }
+        current = (job: id, task: task)
+    }
+
+    static func pause(_ id: UUID) {
+        if let now = current, now.job == id { now.task.cancel() }
+    }
 }
 
 struct ImportService {
-    var youtube = YouTubeAPI()
+    var youtube = YouTubeAPI(memory: SearchMemory.shared)
     var send: HTTPSend = Net.live
     var readPlaylist: @MainActor (String) async throws -> [String] = { try await PlaylistReader.videoIDs(in: $0) }
 
     @MainActor
-    func fetch(_ link: ImportLink, spotify: Spotify) async throws -> ImportedPlaylist {
+    func fetch(_ link: ImportLink, spotify: Spotify, progress: ImportProgress = { _, _ in }) async throws -> ImportedPlaylist {
         switch link {
-        case .youtubePlaylist(let id): return try await youtubePlaylist(id)
+        case .youtubePlaylist(let id): return try await youtubePlaylist(id, progress: progress)
         case .youtubeVideo(let id):
             let v = try await youtube.title(of: id)
             return ImportedPlaylist(name: v.title, source: "YouTube", tracks: [Self.track(v)])
-        case .spotifyPlaylist(let id): return try await spotify.playlist(id)
+        case .spotifyPlaylist(let id): return try await spotify.playlist(id, progress: progress)
         case .unsupported(let service): throw AppError.unsupported(service)
         case .shortLink(let url):
-            let (_, http) = try await send(URLRequest(url: url))
+            // iPhones refuse plain http, and the service redirects to https anyway.
+            var address = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            address?.scheme = "https"
+            let (_, http) = try await Net.patient(URLRequest(url: address?.url ?? url), with: send)
             guard let final = http.url, let next = ImportLink.parse(final.absoluteString) else { throw AppError.invalidLink }
             if case .shortLink = next { throw AppError.message("This short link didn’t lead to a playlist. Copy the full link instead.") }
-            return try await fetch(next, spotify: spotify)
+            return try await fetch(next, spotify: spotify, progress: progress)
         }
     }
 
@@ -52,10 +153,10 @@ struct ImportService {
     }
 
     @MainActor
-    private func youtubePlaylist(_ id: String) async throws -> ImportedPlaylist {
+    private func youtubePlaylist(_ id: String, progress: ImportProgress) async throws -> ImportedPlaylist {
         // Mixes ("RD…") only exist in the player, not in the Data API.
         if youtube.key() != nil, !id.hasPrefix("RD") {
-            do { return try await youtube.playlist(id) }
+            do { return try await youtube.playlist(id, progress: progress) }
             catch AppError.searchLimit {} catch AppError.badYouTubeKey(_) {}   // fall back to the player
         }
         let ids = try await readPlaylist(id)
@@ -63,11 +164,20 @@ struct ImportService {
         var found: [Int: ImportedTrack] = [:]
         for start in stride(from: 0, to: ids.count, by: 8) {
             try Task.checkCancellation()
-            await withTaskGroup(of: (Int, VideoCandidate?).self) { group in
-                for i in start..<min(start + 8, ids.count) { group.addTask { [youtube] in (i, try? await youtube.title(of: ids[i])) } }
-                for await (i, v) in group { if let v { found[i] = Self.track(v) } }
+            progress(start, ids.count)
+            try await withThrowingTaskGroup(of: (Int, VideoCandidate?).self) { group in
+                for i in start..<min(start + 8, ids.count) {
+                    group.addTask { [youtube] in
+                        let video = try await youtube.lookUp(ids[i])
+                        return (i, video)
+                    }
+                }
+                for try await (i, video) in group {
+                    if let video { found[i] = Self.track(video) }
+                }
             }
         }
+        progress(ids.count, ids.count)
         guard !found.isEmpty else { throw AppError.message("None of the songs in this playlist can be played in other apps.") }
         return ImportedPlaylist(name: await youtube.playlistName(id) ?? "YouTube playlist", source: "YouTube", tracks: found.sorted { $0.key < $1.key }.map(\.value), unavailable: ids.count - found.count)
     }
@@ -82,9 +192,36 @@ struct ImportService {
         return ImportJob(name: p.name, source: p.source, url: url, rows: rows, unavailable: p.unavailable)
     }
 
-    /// Finds a video for one row. Songs already in the library cost no search.
+    /// Reads one known video's details again. Costs no search.
+    private func details(_ id: String) async throws -> VideoCandidate? {
+        if youtube.key() != nil {
+            do { return try await youtube.videos([id])[id] }
+            catch AppError.searchLimit {} catch AppError.badYouTubeKey(_) {}   // the public title will do
+        }
+        return try await youtube.lookUp(id)
+    }
+
+    /// Finds a video for one row. Known videos and songs already in the library cost no search.
     func match(_ row: ImportRow, library: [Song], text: String? = nil) async throws -> ImportRow {
         var row = row
+        let chosenBefore = row.kept ?? row.track.videoID
+        row.kept = nil
+        if text == nil, let id = chosenBefore {
+            let video = try await details(id)
+            if let video {
+                row.candidates = [video]; row.chosen = video; row.state = .matched
+                if id == row.track.videoID {
+                    row.track.title = video.title
+                    row.track.artist = YouTubeAPI.cleanChannel(video.channel)
+                    row.track.duration = video.duration
+                }
+                return row
+            }
+            if row.track.videoID != nil {
+                row.candidates = []; row.chosen = nil; row.state = .missing
+                return row
+            }
+        }
         if text == nil, let known = Matcher.known(row.track, in: library) {
             let v = VideoCandidate(id: known.id, title: known.title, channel: known.artist, duration: known.duration)
             row.candidates = [v]; row.chosen = v; row.state = .matched

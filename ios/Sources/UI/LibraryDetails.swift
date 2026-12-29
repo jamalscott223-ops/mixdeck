@@ -1,5 +1,15 @@
 import SwiftUI
 
+/// Opens the share sheet. It covers the screen, and the video may only play while it can be seen, so playback pauses first.
+@MainActor
+func openShareSheet(_ item: Any, in app: AppModel) {
+    app.player.pause()
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    guard var top = scenes.first(where: { $0.activationState == .foregroundActive })?.keyWindow?.rootViewController else { return }
+    while let next = top.presentedViewController { top = next }
+    top.present(UIActivityViewController(activityItems: [item], applicationActivities: nil), animated: true)
+}
+
 struct PlaylistView: View {
     /// One line in the playlist. An import can hold the same song twice, so the ID also counts repeats.
     private struct Entry: Identifiable { let id: String; let position: Int; let songID: String }
@@ -13,6 +23,9 @@ struct PlaylistView: View {
     @State private var naming = false
     @State private var name = ""
     @State private var confirming = false
+    @State private var text = ""
+
+    private var query: String { text.trimmingCharacters(in: .whitespaces) }
 
     var body: some View {
         if let playlist = library.playlist(id) { content(playlist) }
@@ -32,17 +45,31 @@ struct PlaylistView: View {
         }
     }
 
+    private func matching(_ list: [Entry]) -> [Entry] {
+        let q = query
+        guard !q.isEmpty else { return list }
+        return list.filter { entry in
+            guard let song = library.song(entry.songID) else { return false }
+            return song.title.localizedStandardContains(q) || song.artist.localizedStandardContains(q)
+        }
+    }
+
     private func content(_ p: Playlist) -> some View {
-        let list = entries(p)
+        let list = entries(p), shown = matching(list)
         return List {
-            PlaylistHeader(playlist: p).listRowSeparator(.hidden)
-            if list.isEmpty { empty.listRowSeparator(.hidden) } else {
-                if !editing.isEditing { PlayShuffle(ids: list.map(\.songID)).listRowSeparator(.hidden) }
-                rows(list)
+            if query.isEmpty {
+                PlaylistHeader(playlist: p).listRowSeparator(.hidden)
+                unfinished
+                if list.isEmpty { empty.listRowSeparator(.hidden) }
+                else if !editing.isEditing { PlayShuffle(ids: list.map(\.songID)).listRowSeparator(.hidden) }
+            } else if shown.isEmpty {
+                ContentUnavailableView.search(text: text).listRowSeparator(.hidden)
             }
+            rows(shown, of: list)
         }
         .listStyle(.plain)
         .environment(\.editMode, $editing)
+        .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Find in this playlist")
         .navigationTitle(p.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar(p) }
@@ -59,21 +86,38 @@ struct PlaylistView: View {
         }
     }
 
-    private func rows(_ list: [Entry]) -> some View {
-        ForEach(list) { entry in
+    /// Songs left over from an import that was added before it was finished.
+    @ViewBuilder private var unfinished: some View {
+        if let job = library.data.imports.first(where: { $0.playlistID == id }) {
+            NavigationLink(value: AppModel.Route.importJob(job.id)) {
+                Label("\(countOfSongs(job.rows.count)) still to find", systemImage: "square.and.arrow.down").font(.subheadline)
+            }
+        }
+    }
+
+    /// A tap always plays the whole playlist from that song, even when the list is filtered.
+    private func rows(_ shown: [Entry], of list: [Entry]) -> some View {
+        let canMove = sort == .standard && query.isEmpty
+        return ForEach(shown) { entry in
             SongRow(song: library.songOrUnknown(entry.songID), playlist: id) {
                 app.play(list.map(\.songID), startingAt: list.firstIndex { $0.id == entry.id } ?? 0)
             }
             .allowsHitTesting(!editing.isEditing)
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button("Remove", systemImage: "minus.circle") { remove([entry.position]) }.tint(.red)
+            }
+            .moveDisabled(!canMove)
         }
-        .onMove(perform: sort == .standard ? move : nil)
-        .onDelete { offsets in
-            let gone = Set(offsets.map { list[$0].position })
-            library.editPlaylist(id) { p in p.songIDs = p.songIDs.enumerated().filter { !gone.contains($0.offset) }.map(\.element) }
-        }
+        .onMove { source, destination in if canMove { move(from: source, to: destination) } }
+        .onDelete { offsets in remove(Set(offsets.map { shown[$0].position })) }
     }
     private func move(from source: IndexSet, to destination: Int) {
         library.editPlaylist(id) { $0.songIDs.moveItems(from: source, to: destination) }
+    }
+    private func remove(_ places: Set<Int>) {
+        library.editPlaylist(id) { p in
+            p.songIDs = p.songIDs.enumerated().filter { !places.contains($0.offset) }.map(\.element)
+        }
     }
 
     private var empty: some View {
@@ -101,12 +145,13 @@ struct PlaylistView: View {
         Button("Add to Queue", systemImage: "text.append") { app.addToQueue(p.songIDs) }.disabled(p.songIDs.isEmpty)
         Button("Edit Songs", systemImage: "pencil") {
             sort = .standard   // songs are moved within the saved order
+            text = ""
             withAnimation { editing = .active }
         }
         .disabled(p.songIDs.isEmpty)
         SortMenu(sort: $sort, standard: "Playlist Order").pickerStyle(.menu)
         Button("Rename", systemImage: "character.cursor.ibeam") { name = p.name; naming = true }
-        ShareLink(item: shareText(p), subject: Text(p.name)) { Label("Share as Links", systemImage: "square.and.arrow.up") }.disabled(p.songIDs.isEmpty)
+        Button("Share as Links", systemImage: "square.and.arrow.up") { openShareSheet(shareText(p), in: app) }.disabled(p.songIDs.isEmpty)
         Divider()
         Button("Delete Playlist", systemImage: "trash", role: .destructive) { confirming = true }
     }
@@ -130,7 +175,7 @@ private struct PlaylistHeader: View {
         VStack(spacing: 14) {
             Cover(songs: library.songs(Array(playlist.songIDs.prefix(4))), width: 272)
             VStack(spacing: 4) {
-                Text(playlist.name).font(.title2.bold()).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
+                Text(playlist.name).font(.title.bold()).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
                 Text(summary).font(.subheadline).foregroundStyle(.secondary)
                 attribution
             }
@@ -198,11 +243,19 @@ struct SmartPlaylistView: View {
         }
     }
 
+    private func emptyReason(_ order: SmartPlaylist.Order) -> String {
+        switch order {
+        case .mostPlayed: "Songs appear here once you’ve played them."
+        case .notPlayedLately: "Songs appear here two weeks after you last played them."
+        case .recentlyAdded, .neverPlayed: "No songs in your library match these rules."
+        }
+    }
+
     private func empty(_ smart: SmartPlaylist) -> some View {
         ContentUnavailableView {
             Label("Nothing fits yet", systemImage: smart.order.symbol)
         } description: {
-            Text(smart.order == .mostPlayed ? "Songs appear here once you’ve played them." : smart.order == .notPlayedLately ? "Songs appear here two weeks after you last played them." : "No songs in your library match these rules.")
+            Text(emptyReason(smart.order))
         } actions: {
             Button("Edit Rules") { app.open(.editSmart(id)) }.buttonStyle(.bordered)
         }
@@ -311,17 +364,17 @@ struct StatsView: View {
     }
 
     var body: some View {
-        let stats = stats
+        let now = stats
         List {
             Picker("Period", selection: $span) { ForEach(Span.allCases) { Text($0.rawValue).tag($0) } }
                 .pickerStyle(.segmented).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-            if stats.plays == 0 {
+            if now.plays == 0 {
                 ContentUnavailableView(span == .week ? "Nothing played this week" : "No listening yet", systemImage: "chart.bar", description: Text("Your top songs and artists show up here after you listen in Mixdeck."))
                     .listRowBackground(Color.clear)
             } else {
-                summary(stats)
-                if !stats.topSongs.isEmpty { songs(stats.topSongs) }
-                if !stats.topArtists.isEmpty { artists(stats.topArtists) }
+                summary(now)
+                if !now.topSongs.isEmpty { songs(now.topSongs) }
+                if !now.topArtists.isEmpty { artists(now.topArtists) }
             }
         }
         .navigationTitle("Your Stats")
@@ -336,14 +389,14 @@ struct StatsView: View {
             .padding(.vertical, 4)
             .accessibilityElement(children: .combine)
         } footer: {
-            Text("Counts only what you play in Mixdeck. It never leaves your iPhone unless you export a backup.")
+            Text("Tap a song or an artist to play it. Counts only what you play in Mixdeck. It never leaves your iPhone unless you export a backup.")
         }
     }
 
     private func songs(_ list: [ListeningStats.Entry]) -> some View {
         Section("Top Songs") {
             ForEach(Array(list.enumerated()), id: \.element.id) { i, entry in
-                Button { app.play(list.map(\.id), startingAt: i) } label: { RankRow(rank: i + 1, entry: entry) }
+                Button { app.play(list.map(\.id), startingAt: i) } label: { RankRow(rank: i + 1, entry: entry, song: library.song(entry.id)) }
                     .buttonStyle(.plain)
                     .accessibilityHint("Plays your top songs from here")
             }
@@ -351,27 +404,38 @@ struct StatsView: View {
     }
     private func artists(_ list: [ListeningStats.Entry]) -> some View {
         Section("Top Artists") {
-            ForEach(Array(list.enumerated()), id: \.element.id) { i, entry in RankRow(rank: i + 1, entry: entry) }
+            ForEach(Array(list.enumerated()), id: \.element.id) { i, entry in
+                Button { playArtist(entry) } label: { RankRow(rank: i + 1, entry: entry) }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Plays this artist’s songs from your library")
+            }
         }
+    }
+    private func playArtist(_ entry: ListeningStats.Entry) {
+        let ids = library.librarySongs.filter { $0.artist.lowercased() == entry.id }.map(\.id)
+        if ids.isEmpty { app.say("No songs by \(entry.name) in your library") } else { app.play(ids, shuffled: true) }
     }
 }
 
 private struct RankRow: View {
     let rank: Int
     let entry: ListeningStats.Entry
+    var song: Song?
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
+        HStack(spacing: 12) {
             Text(rank, format: .number).font(.headline).monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 24, alignment: .leading)
+            if let song { Artwork(url: song.thumbnail, width: 64) }
             VStack(alignment: .leading, spacing: 1) {
                 Text(entry.name).lineLimit(2)
                 if !entry.detail.isEmpty { Text(entry.detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(1) }
             }
             Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 1) {
-                Text(spokenLength(entry.seconds)).font(.subheadline)
+                Text(spokenLength(entry.seconds)).font(.subheadline).monospacedDigit()
                 Text(entry.plays == 1 ? "1 play" : "\(entry.plays) plays").font(.footnote).foregroundStyle(.secondary)
             }
         }
+        .frame(minHeight: 44)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
     }
@@ -443,10 +507,12 @@ struct SongDetails: View {
             LabeledContent("Plays", value: "\(song.playCount)")
             if let last = song.lastPlayed { LabeledContent("Last played", value: last.formatted(date: .abbreviated, time: .omitted)) }
             if let length = song.duration { LabeledContent("Length", value: clock(length)) }
-            LabeledContent("Auto DJ", value: song.taste > 0 ? "Plays it more" : song.taste < 0 ? "Plays it less" : "No preference")
+            LabeledContent("Auto DJ", value: tasteName(song.taste))
             if song.taste != 0 { Button("Forget Preference for This Song") { library.edit(id) { $0.taste = 0 } } }
         }
     }
+
+    private func tasteName(_ taste: Int) -> String { taste > 0 ? "Plays it more" : taste < 0 ? "Plays it less" : "No preference" }
 
     private func commit() {
         guard isLoaded else { return }

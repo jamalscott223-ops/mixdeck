@@ -18,11 +18,16 @@ struct ListeningStats: Equatable {
             let a = bySong[e.songID] ?? (0, 0)
             bySong[e.songID] = (a.0 + 1, a.1 + e.seconds)
             guard !s.artist.isEmpty else { continue }
-            let b = byArtist[s.artist.lowercased()] ?? (s.artist, 0, 0)
-            byArtist[s.artist.lowercased()] = (b.0, b.1 + 1, b.2 + e.seconds)
+            let key = s.artist.lowercased()
+            let b = byArtist[key] ?? (s.artist, 0, 0)
+            byArtist[key] = (b.0, b.1 + 1, b.2 + e.seconds)
         }
         func ranked(_ list: [Entry]) -> [Entry] {
-            Array(list.sorted { $0.seconds != $1.seconds ? $0.seconds > $1.seconds : $0.name < $1.name }.prefix(10))
+            let sorted = list.sorted { a, b in
+                if a.seconds != b.seconds { return a.seconds > b.seconds }
+                return (a.name, a.id) < (b.name, b.id)
+            }
+            return Array(sorted.prefix(10))
         }
         topSongs = ranked(bySong.map { Entry(id: $0.key, name: songs[$0.key]?.title ?? "", detail: songs[$0.key]?.artist ?? "", plays: $0.value.0, seconds: $0.value.1) })
         topArtists = ranked(byArtist.map { Entry(id: $0.key, name: $0.value.0, detail: "", plays: $0.value.1, seconds: $0.value.2) })

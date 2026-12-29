@@ -27,6 +27,8 @@ final class Spotify: NSObject, ASWebAuthenticationPresentationContextProviding {
 
     func signIn() async throws {
         guard let clientID, !clientID.isEmpty else { throw AppError.needsSpotifySetup }
+        guard session == nil else { throw CancellationError() }   // the sign-in page is already open
+        defer { session = nil }
         let verifier = Self.random(64), state = Self.random(24)
         let url = Net.url("https://accounts.spotify.com/authorize", [
             "client_id": clientID, "response_type": "code", "redirect_uri": Self.redirect, "state": state,
@@ -45,7 +47,6 @@ final class Spotify: NSObject, ASWebAuthenticationPresentationContextProviding {
             session = s
             if !s.start(), once.claim() { done.resume(throwing: AppError.message("Spotify sign-in didn’t open. Try again.")) }
         }
-        session = nil
         let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
         guard items.first(where: { $0.name == "state" })?.value == state else { throw AppError.message("Spotify sign-in couldn’t be verified. Try again.") }
         guard let code = items.first(where: { $0.name == "code" })?.value else { throw CancellationError() }
@@ -59,7 +60,7 @@ final class Spotify: NSObject, ASWebAuthenticationPresentationContextProviding {
         r.httpBody = Net.form(fields)
         let (data, http) = try await send(r)
         guard http.statusCode == 200, let t = try? JSONDecoder().decode(TokenReply.self, from: data) else {
-            switch (try? JSONDecoder().decode(TokenError.self, from: data))?.error {
+            switch (try? JSONDecoder().decode(TokenError.self, from: data))?.error ?? "" {
             case "invalid_grant": tokens = nil; throw AppError.needsSpotifySignIn
             case "invalid_client": throw AppError.spotifyConfig("Spotify didn’t recognise the Client ID. Check it in Settings.")
             default: throw AppError.message("Spotify sign-in failed. Try again in a moment.")
@@ -96,10 +97,15 @@ final class Spotify: NSObject, ASWebAuthenticationPresentationContextProviding {
         }
     }
 
+    /// Spotify marks a used-up allowance with a reason. Only a short rate limit is worth waiting for.
+    private nonisolated static func isBusy(_ status: Int, _ body: Data) -> Bool {
+        Net.busy(status, body) && !String(decoding: body, as: UTF8.self).contains("QUOTA_EXCEEDED")
+    }
+
     private func get<T: Decodable>(_ url: URL, retried: Bool = false) async throws -> T {
         var r = URLRequest(url: url)
         r.setValue("Bearer \(try await accessToken())", forHTTPHeaderField: "Authorization")
-        let (data, http) = try await send(r)
+        let (data, http) = try await Net.patient(r, with: send, isBusy: Self.isBusy)
         switch http.statusCode {
         case 200:
             guard let v = try? JSONDecoder().decode(T.self, from: data) else { throw AppError.message("Spotify sent a reply Mixdeck couldn’t read.") }
@@ -110,12 +116,14 @@ final class Spotify: NSObject, ASWebAuthenticationPresentationContextProviding {
         case 401: signOut(); throw AppError.needsSpotifySignIn
         case 403: throw AppError.spotifyConfig("Spotify refused this account. The Client ID’s owner needs Premium, and your account must be on its user list in the Spotify dashboard.")
         case 404: throw AppError.notFound("Spotify")
-        case 429: throw AppError.message("Spotify is limiting requests. Try again in \(http.value(forHTTPHeaderField: "Retry-After") ?? "a few") seconds.")
+        case 429:
+            let wait = http.value(forHTTPHeaderField: "Retry-After").flatMap { Double($0) } ?? 60
+            throw AppError.message("Spotify is limiting requests. Try again in about \(spokenLength(max(60, wait))).")
         default: throw AppError.message("Spotify had a problem (\(http.statusCode)). Try again.")
         }
     }
 
-    func playlist(_ id: String) async throws -> ImportedPlaylist {
+    func playlist(_ id: String, progress: ImportProgress = { _, _ in }) async throws -> ImportedPlaylist {
         struct Info: Decodable { struct Owner: Decodable { let id: String? }; let name: String; let owner: Owner? }
         let root = "https://api.spotify.com/v1/playlists/\(id)"
         let info: Info = try await get(Net.url(root, ["fields": "name,owner(id)"]))
@@ -128,10 +136,14 @@ final class Spotify: NSObject, ASWebAuthenticationPresentationContextProviding {
             } catch AppError.notFound(_) {
                 // The playlist itself opened, so its songs are what is blocked.
                 throw info.owner?.id == "spotify" ? AppError.editorialPlaylist : AppError.privatePlaylist("Spotify")
+            } catch AppError.spotifyConfig(_) {
+                // The account was good enough to open the playlist, so this one is off limits.
+                throw AppError.message("Spotify won’t share the songs in this playlist. In Spotify, add them to a playlist of your own and import that.")
             }
             total = page.total ?? total
             tracks += Self.tracks(page)
             offset += 100
+            progress(min(offset, total), total)
             if page.next == nil || page.items.isEmpty { break }
         }
         guard !tracks.isEmpty else { throw AppError.emptyPlaylist }

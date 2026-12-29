@@ -11,15 +11,40 @@ enum Net {
             guard let http = response as? HTTPURLResponse else { throw AppError.message("The server sent an unexpected reply.") }
             return (data, http)
         } catch let error as URLError {
-            if error.code == .cancelled { throw CancellationError() }
-            throw AppError.offline
+            switch error.code {
+            case .cancelled: throw CancellationError()
+            case .timedOut: throw AppError.message("The server took too long to answer. Try again.")
+            default: throw AppError.offline
+            }
         }
     }
     private static let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = 20
+        c.timeoutIntervalForResource = 60
         return URLSession(configuration: c)
     }()
+
+    /// Sends a request that only reads, and tries again after a short wait when the server is busy.
+    /// Honours Retry-After. A wait too long to sit through is left to the caller, which gets the reply as it is.
+    static func patient(_ request: URLRequest, with send: HTTPSend, isBusy: (Int, Data) -> Bool = Net.busy) async throws -> (Data, HTTPURLResponse) {
+        for attempt in 0..<3 {
+            var asked = 0.0
+            do {
+                let (data, http) = try await send(request)
+                if !isBusy(http.statusCode, data) { return (data, http) }
+                asked = http.value(forHTTPHeaderField: "Retry-After").flatMap { Double($0) } ?? 0
+                if asked > 20 { return (data, http) }
+            } catch is AppError where attempt == 0 {
+                // A dropped connection often works the second time.
+            }
+            let backoff = pow(2.0, Double(attempt)) + Double.random(in: 0..<0.5)
+            try await Task.sleep(for: .seconds(max(asked, backoff)))
+        }
+        return try await send(request)
+    }
+
+    static func busy(_ status: Int, _ body: Data) -> Bool { [429, 500, 502, 503, 504].contains(status) }
 
     /// For services that ask apps to name themselves. Holds nothing about the user.
     static func named(_ url: URL) -> URLRequest {
@@ -79,10 +104,10 @@ enum AppError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .offline: "Check your connection and try again."
+        case .offline: "Mixdeck couldn’t connect. Check your internet connection and try again."
         case .needsYouTubeKey: "Add a free YouTube Data API key in Settings to search and to match imported songs."
         case .badYouTubeKey(let why): "YouTube didn’t accept the key: \(why)"
-        case .searchLimit: "YouTube allows 100 searches a day for each key. It resets at midnight Pacific time. Your progress is saved."
+        case .searchLimit: "YouTube allows 100 searches a day for each key. You get more at \(SearchBudget.resetTime). Imports keep their progress."
         case .needsSpotifySetup: "Spotify needs a free Client ID from a Premium account. You only do this once."
         case .needsSpotifySignIn: "Sign in so Spotify lets Mixdeck read the playlist."
         case .spotifyConfig(let why): why
@@ -94,6 +119,39 @@ enum AppError: LocalizedError, Equatable {
         case .invalidLink: "Paste a playlist link from YouTube or Spotify."
         case .message(let text): text
         }
+    }
+}
+
+/// Counts the YouTube searches made on this iPhone today, so an import can say what it will use.
+/// YouTube's own count decides. Its day turns at midnight Pacific time.
+enum SearchBudget {
+    static let daily = 100
+    private static let store = UserDefaults.standard
+    private static var pacific: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "America/Los_Angeles") ?? .current
+        return c
+    }
+    private static var today: String {
+        let d = pacific.dateComponents([.year, .month, .day], from: Date())
+        return "\(d.year ?? 0)-\(d.month ?? 0)-\(d.day ?? 0)"
+    }
+
+    private static var used: Int { store.string(forKey: "searchDay") == today ? store.integer(forKey: "searchCount") : 0 }
+    static var left: Int { max(0, daily - used) }
+    static func use(_ count: Int = 1) { save(used + count) }
+    static func useUp() { save(daily) }
+    /// A new key starts with its own allowance.
+    static func reset() { save(0) }
+    private static func save(_ count: Int) {
+        store.set(today, forKey: "searchDay")
+        store.set(count, forKey: "searchCount")
+    }
+
+    /// When the allowance comes back, in the user's own time.
+    static var resetTime: String {
+        guard let next = pacific.nextDate(after: Date(), matching: DateComponents(hour: 0), matchingPolicy: .nextTime) else { return "midnight Pacific time" }
+        return next.formatted(date: .omitted, time: .shortened)
     }
 }
 

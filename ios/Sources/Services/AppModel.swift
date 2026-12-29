@@ -225,7 +225,7 @@ final class AppModel {
         guard let b = plan.firstIndex(where: { $0.id == block }), let i = plan[b].items.firstIndex(where: { $0.id == item.id }) else { return }
         var single = plan[b].section
         single.minutes = 3
-        let used = Set(plan.flatMap { $0.items.map(\.songID) })
+        let used = Set(plan.flatMap { $0.items.map(\.songID) } + queue.items.map(\.songID))
         let pick = DJPlanner.plan(sections: [single], songs: library.librarySongs, avoiding: used, taste: library.data.taste, using: &rng).first?.items.first
         guard let pick else { return say("No other song fits this section") }
         plan[b].items[i] = QueueItem(songID: pick.songID, djSection: block)
@@ -270,7 +270,7 @@ final class AppModel {
     private func extendSet() -> Bool {
         guard dj == .running else { return false }
         let queued = queue.upNext.map(\.songID) + [queue.current?.songID].compactMap { $0 }
-        let recent = Set(library.data.history.prefix(min(20, library.data.library.count / 2))).union(queued)
+        let recent = Set(library.data.history.prefix(min(100, library.data.library.count / 2))).union(queued)
         let more = DJPlanner.plan(sections: library.data.sections, songs: library.librarySongs, avoiding: recent, taste: library.data.taste, using: &rng)
         let items = more.flatMap(\.items)
         guard !items.isEmpty else { return false }
@@ -395,15 +395,20 @@ final class AppModel {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
+        let kept = ImportJob.withoutOldDetails(library.data.imports)
+        if kept != library.data.imports { library.data.imports = kept }
         let old = library.data.songs.values.filter { $0.refreshedAt < Date().addingTimeInterval(-25 * 86400) }.map(\.id)
         guard !old.isEmpty, importer.youtube.key() != nil, let fresh = try? await importer.youtube.videos(old) else { return }
+        // One change to the library, because every change redraws lists and saves.
+        var data = library.data
         for id in old {
-            library.edit(id) { s in
-                s.refreshedAt = Date()
-                s.unplayable = fresh[id] == nil
-                if let d = fresh[id]?.duration { s.duration = d }
-            }
+            guard var s = data.songs[id] else { continue }
+            s.refreshedAt = Date()
+            s.unplayable = fresh[id] == nil
+            if let d = fresh[id]?.duration { s.duration = d }
+            data.songs[id] = s
         }
+        library.data = data
     }
 
     // MARK: Imports
@@ -425,10 +430,13 @@ final class AppModel {
         matching.insert(id)
         matchProblem = nil
         defer { matching.remove(id) }
+        let owned = library.librarySongs
         while let job = library.job(id), let row = job.rows.first(where: { $0.state == .waiting }) {
             if Task.isCancelled { return }
             do {
-                let result = try await importer.match(row, library: library.librarySongs)
+                let result = try await importer.match(row, library: owned)
+                // The user may have chosen a match themselves during the search.
+                guard library.job(id)?.rows.first(where: { $0.id == row.id })?.state == .waiting else { continue }
                 replace(result, in: id)
             } catch is CancellationError { return }
             catch { matchProblem = error as? AppError ?? .message(error.localizedDescription); return }
