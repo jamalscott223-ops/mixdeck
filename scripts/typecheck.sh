@@ -18,7 +18,7 @@ check MixdeckShare Share Shared
 sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
 xctest="$(xcrun --sdk iphonesimulator --show-sdk-platform-path)/Developer"
 module=$(mktemp -d)
-swift_tests=(xcrun swiftc -swift-version 5 -sdk "$sdk" -target arm64-apple-ios17.0-simulator)
+swift_tests=(xcrun swiftc -swift-version 5 -D DEBUG -sdk "$sdk" -target arm64-apple-ios17.0-simulator)
 if [ "$failed" = 0 ]; then
   find Sources Shared -name '*.swift' -print0 | xargs -0 "${swift_tests[@]}" -emit-module -parse-as-library \
     -enable-testing -module-name Mixdeck -emit-module-path "$module/Mixdeck.swiftmodule" >> "$log" 2>&1 || failed=1

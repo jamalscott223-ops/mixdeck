@@ -168,7 +168,7 @@ final class MixdeckUITests: XCTestCase {
         let queued = rowNames()
         XCTAssertFalse(queued.isEmpty)
         flipAutoDJ()
-        XCTAssertTrue(app.buttons["Skip to Next Section"].waitForNonExistence(withTimeout: 5), "Auto DJ should be off")
+        XCTAssertTrue(app.buttons["Skip to Next Section"].waitForNonExistence(timeout: 5), "Auto DJ should be off")
         openNowPlaying()
         app.segmentedControls.buttons["Queue"].tap()
         XCTAssertTrue(labelled("==", queued[0]).waitForExistence(timeout: 5), "Turning Auto DJ off must keep the queue")
