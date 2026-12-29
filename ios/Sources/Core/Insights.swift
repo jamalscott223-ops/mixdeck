@@ -1,0 +1,66 @@
+import Foundation
+
+/// The user's listening, worked out on the phone from what they played here.
+struct ListeningStats: Equatable {
+    struct Entry: Equatable, Identifiable { let id: String; let name: String; let detail: String; let plays: Int; let seconds: Double }
+    var seconds = 0.0
+    var plays = 0
+    var topSongs: [Entry] = []
+    var topArtists: [Entry] = []
+
+    init(events: [PlayEvent], songs: [String: Song], since: Date? = nil) {
+        let used = events.filter { e in since.map { e.date >= $0 } ?? true }
+        seconds = used.reduce(0) { $0 + $1.seconds }
+        plays = used.count
+        var bySong: [String: (Int, Double)] = [:], byArtist: [String: (String, Int, Double)] = [:]
+        for e in used {
+            guard let s = songs[e.songID] else { continue }
+            let a = bySong[e.songID] ?? (0, 0)
+            bySong[e.songID] = (a.0 + 1, a.1 + e.seconds)
+            guard !s.artist.isEmpty else { continue }
+            let b = byArtist[s.artist.lowercased()] ?? (s.artist, 0, 0)
+            byArtist[s.artist.lowercased()] = (b.0, b.1 + 1, b.2 + e.seconds)
+        }
+        func ranked(_ list: [Entry]) -> [Entry] {
+            Array(list.sorted { $0.seconds != $1.seconds ? $0.seconds > $1.seconds : $0.name < $1.name }.prefix(10))
+        }
+        topSongs = ranked(bySong.map { Entry(id: $0.key, name: songs[$0.key]?.title ?? "", detail: songs[$0.key]?.artist ?? "", plays: $0.value.0, seconds: $0.value.1) })
+        topArtists = ranked(byArtist.map { Entry(id: $0.key, name: $0.value.0, detail: "", plays: $0.value.1, seconds: $0.value.2) })
+    }
+}
+
+struct LyricLine: Equatable, Identifiable {
+    let id: Int
+    let time: Double
+    let text: String
+}
+
+enum Lyrics: Equatable {
+    case synced([LyricLine])
+    case plain(String)
+    case instrumental
+
+    /// Reads "[01:23.45] words". One line may carry several times.
+    static func parse(_ lrc: String) -> [LyricLine] {
+        var found: [(Double, String)] = []
+        for raw in lrc.components(separatedBy: .newlines) {
+            var rest = Substring(raw)
+            var times: [Double] = []
+            while let m = rest.prefixMatch(of: #/\s*\[(\d{1,3}):(\d{1,2}(?:\.\d+)?)\]/#) {
+                times.append((Double(m.1) ?? 0) * 60 + (Double(m.2) ?? 0))
+                rest = rest[m.range.upperBound...]
+            }
+            let text = rest.trimmingCharacters(in: .whitespaces)
+            for t in times { found.append((t, text)) }
+        }
+        return found.sorted { $0.0 < $1.0 }.enumerated().map { LyricLine(id: $0.offset, time: $0.element.0, text: $0.element.1) }
+    }
+
+    static func current(_ lines: [LyricLine], at time: Double) -> Int? { lines.last { $0.time <= time }?.id }
+}
+
+/// What the sleep timer is waiting for.
+enum SleepTimer: Equatable {
+    case at(Date)
+    case endOfSong
+}

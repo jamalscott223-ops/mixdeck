@@ -1,0 +1,12 @@
+const L = require('./public/logic.js'), A = require('assert');
+A.deepEqual(L.parseLink('https://youtu.be/dQw4w9WgXcQ?si=x'), { v: 'dQw4w9WgXcQ', list: null });
+A.equal(L.parseLink('music.youtube.com/watch?v=dQw4w9WgXcQ').v, 'dQw4w9WgXcQ');
+A.equal(L.parseLink('https://www.youtube.com/playlist?list=PLabc').list, 'PLabc');
+for (const s of ['drake', 'playboi carti', 'travisscott', 'https://evil.com/watch?v=dQw4w9WgXcQ']) A.equal(L.parseLink(s), null, s);
+A.equal(L.titleBpm('Type beat 140 BPM'), 140);
+A.equal(L.outPoint({}, 200, 0, 0), 196); A.equal(L.outPoint({}, 200, 30, 60), 90); A.equal(L.outPoint({ out: 150 }, 200, 0, 0), 150);
+A.equal(L.outPoint({ bpm: 120, beatAt: .5 }, 200, 0, 0), 194.5);
+A.equal(L.inPoint({ dur: 200 }, 0), 0); A.equal(L.inPoint({ dur: 200 }, 60), 36); A.equal(L.inPoint({ in: 0, dur: 200 }, 60), 0);
+const t = L.tapTempo([10, 10.5, 11, 11.5, 12, 12.5]); A.equal(t.bpm, 120); A.ok(Math.abs(t.beatAt - 10) < 1e-9);
+A.deepEqual(L.djOrder({ bpm: 140, artist: 'z' }, [{ id: 1, bpm: 100, artist: 'a' }, { id: 2, bpm: 75, artist: 'b' }, { id: 3, bpm: 138, artist: 'c' }]).map(x => x.id), [3, 2, 1]);
+console.log('logic tests pass');

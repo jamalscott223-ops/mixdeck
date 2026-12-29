@@ -1,0 +1,380 @@
+import SwiftUI
+
+func countOfSongs(_ n: Int) -> String { n == 1 ? "1 song" : "\(n) songs" }
+
+struct LibraryView: View {
+    @Environment(AppModel.self) private var app
+    @Environment(Library.self) private var library
+    @State private var naming = false
+    @State private var name = ""
+    @State private var deleting: Playlist?
+
+    private var isNew: Bool { library.data.library.isEmpty && library.data.playlists.isEmpty && library.data.imports.isEmpty }
+
+    var body: some View {
+        List {
+            ImportCard()
+                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                .listRowSeparator(.hidden)
+            if isNew {
+                ContentUnavailableView("Your library is empty", systemImage: "square.stack", description: Text("Import a playlist above, or find a song in Search and add it to your library."))
+                    .listRowSeparator(.hidden)
+            }
+            if !library.data.imports.isEmpty { imports }
+            if !isNew { collections }
+            playlists
+            if !isNew { smart }
+        }
+        .listStyle(.plain)
+        .navigationTitle("Library")
+        .toolbar { toolbar }
+        .alert("New Playlist", isPresented: $naming) {
+            TextField("Name", text: $name)
+            Button("Cancel", role: .cancel) {}
+            Button("Create") { app.open(.playlist(library.createPlaylist(name))) }
+        }
+        .confirmationDialog("Delete “\(deleting?.name ?? "")”?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible, presenting: deleting) { p in
+            Button("Delete Playlist", role: .destructive) { library.deletePlaylist(p.id) }
+        } message: { _ in
+            Text("Its songs stay in your library.")
+        }
+    }
+
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                Button("New Playlist", systemImage: "music.note.list", action: newPlaylist)
+                Button("New Smart Playlist", systemImage: "sparkles", action: newSmart)
+                Button("Import Playlist", systemImage: "square.and.arrow.down") { app.openImport() }
+            } label: { Image(systemName: "plus") }
+            .accessibilityLabel("Add")
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button("Settings", systemImage: "gearshape") { app.open(.settings) }
+        }
+    }
+
+    private func newPlaylist() { name = ""; naming = true }
+    private func newSmart() {
+        let new = SmartPlaylist(name: "New Smart Playlist", order: .recentlyAdded)
+        library.data.smart.append(new)
+        app.open(.editSmart(new.id))
+    }
+
+    private var imports: some View {
+        Section("Imports in Progress") {
+            ForEach(library.data.imports) { job in
+                NavigationLink(value: AppModel.Route.importJob(job.id)) { ImportJobRow(job: job, isMatching: app.matching.contains(job.id)) }
+                    .swipeActions {
+                        Button("Discard", systemImage: "trash", role: .destructive) { library.deleteJob(job.id) }
+                    }
+            }
+        }
+    }
+
+    private var collections: some View {
+        Section("Your Music") {
+            link(.songs, "Songs", "music.note", count: library.data.library.count)
+            link(.liked, "Liked", "heart", count: library.liked.count)
+            link(.history, "History", "clock", count: nil)
+            link(.stats, "Your Stats", "chart.bar", count: nil)
+        }
+    }
+    private func link(_ route: AppModel.Route, _ title: String, _ symbol: String, count: Int?) -> some View {
+        NavigationLink(value: route) {
+            HStack {
+                Label(title, systemImage: symbol)
+                Spacer()
+                if let count { Text(count, format: .number).foregroundStyle(.secondary).accessibilityLabel(countOfSongs(count)) }
+            }
+        }
+    }
+
+    private var playlists: some View {
+        Section("Playlists") {
+            Button(action: newPlaylist) { Label("New Playlist", systemImage: "plus") }
+            ForEach(library.data.playlists) { p in
+                NavigationLink(value: AppModel.Route.playlist(p.id)) { PlaylistRow(playlist: p) }
+                    .swipeActions { Button("Delete", systemImage: "trash") { deleting = p }.tint(.red) }
+                    .contextMenu {
+                        Button("Play", systemImage: "play") { app.play(p.songIDs) }.disabled(p.songIDs.isEmpty)
+                        Button("Add to Queue", systemImage: "text.append") { app.addToQueue(p.songIDs) }.disabled(p.songIDs.isEmpty)
+                        Button("Delete Playlist", systemImage: "trash", role: .destructive) { deleting = p }
+                    }
+            }
+        }
+    }
+
+    private var smart: some View {
+        Section {
+            ForEach(library.data.smart) { s in
+                NavigationLink(value: AppModel.Route.smart(s.id)) {
+                    HStack {
+                        Label(s.name, systemImage: s.order.symbol)
+                        Spacer()
+                        Text(s.order.label).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                .swipeActions {
+                    Button("Delete", systemImage: "trash", role: .destructive) { library.data.smart.removeAll { $0.id == s.id } }
+                    Button("Edit", systemImage: "slider.horizontal.3") { app.open(.editSmart(s.id)) }
+                }
+            }
+            Button(action: newSmart) { Label("New Smart Playlist", systemImage: "plus") }
+        } header: {
+            Text("Smart Playlists")
+        } footer: {
+            Text("These fill themselves as you listen.")
+        }
+    }
+}
+
+private struct PlaylistRow: View {
+    let playlist: Playlist
+    @Environment(Library.self) private var library
+    var body: some View {
+        HStack(spacing: 12) {
+            Cover(songs: library.songs(Array(playlist.songIDs.prefix(4))), width: 80)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(playlist.name).lineLimit(2)
+                Text([countOfSongs(playlist.songIDs.count), playlist.source].compactMap { $0 }.joined(separator: " · "))
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct ImportJobRow: View {
+    let job: ImportJob
+    let isMatching: Bool
+
+    private var detail: String {
+        let waiting = job.count(.waiting), review = job.count(.review), missing = job.count(.missing)
+        if isMatching { return "Matching, \(waiting) left" }
+        var parts: [String] = []
+        if waiting > 0 { parts.append("\(waiting) not matched yet") }
+        if review > 0 { parts.append("\(review) to review") }
+        if missing > 0 { parts.append("\(missing) not found") }
+        return parts.isEmpty ? "Ready to add" : parts.joined(separator: ", ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(job.name).lineLimit(2)
+            ProgressView(value: Double(job.rows.count - job.count(.waiting)), total: Double(max(1, job.rows.count))).accessibilityHidden(true)
+            Text("\(job.source) · \(detail)").font(.subheadline).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Ways to look at a list of songs. Sorting never changes the saved order.
+enum SongSort: String, CaseIterable, Identifiable {
+    case standard, title, artist, plays
+    var id: Self { self }
+    func label(standard name: String) -> String {
+        switch self {
+        case .standard: name
+        case .title: "Title"
+        case .artist: "Artist"
+        case .plays: "Most Played"
+        }
+    }
+    func inOrder(_ a: Song, _ b: Song) -> Bool {
+        switch self {
+        case .standard: false
+        case .title: a.title.localizedStandardCompare(b.title) == .orderedAscending
+        case .artist: a.artist.localizedStandardCompare(b.artist) == .orderedAscending
+        case .plays: a.playCount > b.playCount
+        }
+    }
+}
+
+struct SortMenu: View {
+    @Binding var sort: SongSort
+    let standard: String
+    var body: some View {
+        Picker(selection: $sort) {
+            ForEach(SongSort.allCases) { Text($0.label(standard: standard)).tag($0) }
+        } label: { Label("Sort By", systemImage: "arrow.up.arrow.down") }
+    }
+}
+
+struct SongsView: View {
+    enum Kind { case all, liked, history }
+    let kind: Kind
+    @Environment(AppModel.self) private var app
+    @Environment(Library.self) private var library
+    @State private var text = ""
+    @State private var sort = SongSort.standard
+    @State private var editing = EditMode.inactive
+    @State private var selection = Set<String>()
+    @State private var confirming = false
+
+    private var title: String { kind == .all ? "Songs" : kind == .liked ? "Liked" : "History" }
+    private var source: [Song] { kind == .all ? library.librarySongs : kind == .liked ? library.liked : library.recent }
+    private var shown: [Song] {
+        let q = text.trimmingCharacters(in: .whitespaces)
+        let found = q.isEmpty ? source : source.filter { $0.title.localizedStandardContains(q) || $0.artist.localizedStandardContains(q) }
+        return sort == .standard ? found : found.sorted(by: sort.inOrder)
+    }
+
+    var body: some View {
+        let songs = shown
+        List(selection: $selection) {
+            if !songs.isEmpty, !editing.isEditing {
+                PlayShuffle(ids: songs.map(\.id)).listRowSeparator(.hidden).selectionDisabled()
+            }
+            ForEach(songs) { song in
+                SongRow(song: song) { play(song, in: songs) }
+                    .allowsHitTesting(!editing.isEditing)
+                    .tag(song.id)
+            }
+        }
+        .listStyle(.plain)
+        .overlay { if songs.isEmpty { empty } }
+        .environment(\.editMode, $editing)
+        .navigationTitle(title)
+        .searchable(text: $text, prompt: "Filter by title or artist")
+        .toolbar { toolbar }
+        .safeAreaInset(edge: .bottom, spacing: 0) { if editing.isEditing { actions } }
+        .confirmationDialog(removeQuestion, isPresented: $confirming, titleVisibility: .visible) {
+            Button(removeLabel, role: .destructive, action: remove)
+        }
+    }
+
+    private func play(_ song: Song, in songs: [Song]) {
+        app.play(songs.map(\.id), startingAt: songs.firstIndex { $0.id == song.id } ?? 0)
+    }
+
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu { SortMenu(sort: $sort, standard: kind == .history ? "Recently Played" : "Recently Added").pickerStyle(.inline) } label: { Image(systemName: "arrow.up.arrow.down") }
+                .accessibilityLabel("Sort")
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button(editing.isEditing ? "Done" : "Select") {
+                withAnimation { editing = editing.isEditing ? .inactive : .active }
+                selection = []
+            }
+            .disabled(source.isEmpty)
+        }
+    }
+
+    @ViewBuilder private var empty: some View {
+        if !source.isEmpty { ContentUnavailableView.search(text: text) }
+        else {
+            switch kind {
+            case .all: ContentUnavailableView("No songs yet", systemImage: "music.note", description: Text("Songs you add or import show up here."))
+            case .liked: ContentUnavailableView("No liked songs", systemImage: "heart", description: Text("Tap the heart in Now Playing to keep a song here."))
+            case .history: ContentUnavailableView("Nothing played yet", systemImage: "clock", description: Text("Songs you play show up here."))
+            }
+        }
+    }
+
+    // MARK: Selection
+
+    /// Keeps the order on screen rather than the order of tapping.
+    private var picked: [String] { shown.map(\.id).filter(selection.contains) }
+
+    private var actions: some View {
+        HStack {
+            Menu {
+                Button("New Playlist", systemImage: "plus") {
+                    let ids = picked
+                    library.save(ids)
+                    finish()
+                    app.open(.playlist(library.createPlaylist("New Playlist", songs: ids)))
+                }
+                ForEach(library.data.playlists) { p in
+                    Button(p.name) { library.save(picked); library.add(picked, to: p.id); app.say("Added to \(p.name)"); finish() }
+                }
+            } label: { Label("Playlist", systemImage: "music.note.list") }
+            Spacer()
+            Button("Queue", systemImage: "text.append") { app.addToQueue(picked); finish() }
+            Spacer()
+            Button("Remove", systemImage: "trash", role: .destructive) { confirming = true }
+        }
+        .disabled(selection.isEmpty)
+        .padding(.horizontal, 20).padding(.vertical, 12)
+        .background(.bar)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
+
+    private var removeLabel: String { kind == .all ? "Remove from Library" : kind == .liked ? "Unlike" : "Remove from History" }
+    private var removeQuestion: String { "\(removeLabel): \(countOfSongs(picked.count))?" }
+    private func remove() {
+        let ids = Set(picked)
+        switch kind {
+        case .all: library.unsave(ids)
+        case .liked: for id in ids { library.edit(id) { $0.liked = false } }
+        case .history: library.data.history.removeAll { ids.contains($0) }
+        }
+        finish()
+    }
+    private func finish() {
+        selection = []
+        withAnimation { editing = .inactive }
+    }
+}
+
+/// Chooses several library songs for a playlist or a set.
+struct SongPicker: View {
+    let title: String
+    let add: (AppModel, [String]) -> Void
+    @Environment(AppModel.self) private var app
+    @Environment(Library.self) private var library
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var picked: [String] = []
+
+    private var shown: [Song] {
+        let q = text.trimmingCharacters(in: .whitespaces)
+        return library.librarySongs.filter { !$0.unplayable && (q.isEmpty || $0.title.localizedStandardContains(q) || $0.artist.localizedStandardContains(q)) }
+    }
+
+    var body: some View {
+        let songs = shown
+        List(songs) { song in row(song) }
+            .listStyle(.plain)
+            .overlay {
+                if songs.isEmpty {
+                    if text.isEmpty { ContentUnavailableView("No songs to add", systemImage: "music.note", description: Text("Import a playlist or add songs from Search first.")) }
+                    else { ContentUnavailableView.search(text: text) }
+                }
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "Filter your library")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(picked.isEmpty ? "Add" : "Add \(picked.count)") { add(app, picked); dismiss() }.disabled(picked.isEmpty)
+                }
+            }
+    }
+
+    private func row(_ song: Song) -> some View {
+        let isOn = picked.contains(song.id)
+        return Button {
+            if isOn { picked.removeAll { $0 == song.id } } else { picked.append(song.id) }
+        } label: {
+            HStack(spacing: 12) {
+                Artwork(url: song.thumbnail, width: 72)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(song.title).lineLimit(2)
+                    Text(song.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: isOn ? "checkmark.circle.fill" : "circle").font(.title3)
+                    .foregroundStyle(isOn ? AnyShapeStyle(.accent) : AnyShapeStyle(.tertiary))
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(song.title), \(song.artist)")
+        .accessibilityAddTraits(isOn ? [.isButton, .isSelected] : .isButton)
+    }
+}

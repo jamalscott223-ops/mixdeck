@@ -1,0 +1,10 @@
+.profile/
+config.json
+ios/build/
+ios/*.xcodeproj/
+ios/Info.plist
+ios/Share-Info.plist
+node_modules/
+__pycache__/
+*.ipa
+.env*

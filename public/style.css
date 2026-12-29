@@ -1,0 +1,25 @@
+:root{--metal:#cfd2cd;--plate:#e3e5e0;--line:#a9ada6;--ink:#1b1e1c;--dim:#555b56;--glass:#101312;--a:#ff7a1a;--b:#25b8d9;color-scheme:light}
+*{box-sizing:border-box}body{margin:0;background:var(--metal);color:var(--ink);font:15px/1.4 Bahnschrift,"DIN Alternate","Segoe UI",sans-serif}
+button,input,select{font:inherit;color:inherit}button{cursor:pointer;background:var(--plate);border:1px solid var(--line);border-bottom-width:3px;border-radius:4px;padding:7px 12px}
+button:hover{background:#f1f2ef}button:active{border-bottom-width:1px;translate:0 2px}button:disabled{opacity:.45;cursor:default}
+button.quiet{background:none;border-color:transparent;color:var(--dim)}button.quiet:hover{background:var(--plate)}
+:focus-visible{outline:3px solid #0a6f88;outline-offset:2px}
+header{display:flex;gap:16px;align-items:center;padding:12px 20px;border-bottom:1px solid var(--line)}h1{font-size:22px;margin:0;font-stretch:condensed}h2{font-size:16px;margin:0}
+#find{flex:1;display:flex;gap:8px;max-width:760px}#find input{flex:1;min-width:0}input:not([type=range],[type=checkbox]),select{background:#f6f7f4;border:1px solid var(--line);border-radius:4px;padding:7px 10px}#openSet{margin-left:auto}
+main{max-width:1240px;margin:auto;padding:16px 20px 60px}
+.mixer{display:grid;grid-template-columns:1fr 1fr;gap:14px}.deck{background:var(--glass);color:#e8ebe6;border-radius:6px;overflow:hidden;--c:var(--a);min-width:0}#deckB{--c:var(--b)}
+.screen{aspect-ratio:16/9;min-height:200px;width:100%;background:#000}.screen iframe,.screen>div{width:100%;height:100%;display:block;border:0}
+.strip{display:flex;gap:12px;align-items:center;padding:10px 14px}.strip b{font-size:22px;color:var(--c)}.meta{flex:1;min-width:0;display:grid}.meta span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.meta .s{color:#9aa39c;font-size:13px}.clock{font-variant-numeric:tabular-nums;font-size:18px}
+.lvl{height:5px;background:#262b28}.lvl i{display:block;height:100%;width:0;background:var(--c)}
+.controls{padding:14px 0;border-bottom:1px solid var(--line)}.transport,.dj,.cue,.row{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center}.big{font-size:18px;padding:10px 24px;min-width:120px}.hot{background:var(--ink);color:#fff;border-color:#000}.hot:hover{background:#343936}
+.vol{margin-left:auto;display:flex;gap:8px;align-items:center}input[type=range],input[type=checkbox]{accent-color:var(--ink)}#status{margin:12px 0;font-size:17px;min-height:1.4em}
+.cue{margin-top:12px;gap:8px;color:var(--dim)}.cue button{padding:4px 10px;color:var(--ink)}.sw{display:flex;gap:6px;align-items:center}
+.lists{display:grid;grid-template-columns:3fr 2fr;gap:28px;margin-top:16px}.pane{min-width:0}nav{display:flex;flex-wrap:wrap;gap:4px}nav button[aria-current=true]{background:var(--ink);color:#fff}#listhead,.qh{display:flex;flex-wrap:wrap;gap:8px;align-items:center;min-height:42px}.qh h2{margin-right:auto}
+ol{list-style:none;margin:8px 0;padding:0}li{display:flex;gap:10px;align-items:center;padding:6px;border-bottom:1px solid var(--line)}li:hover{background:var(--plate)}li img{width:120px;height:70px;object-fit:cover;border-radius:3px;flex:none}#queue li img{display:none}
+.info{flex:1;min-width:0;text-align:left;border:0;background:none;padding:4px;display:grid}.info:hover{background:none}.info:active{translate:0}.info span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.info .s{color:var(--dim);font-size:13px}li button:not(.info){padding:4px 9px;flex:none}.empty{color:var(--dim);padding:14px 6px}
+dialog{border:1px solid var(--line);border-radius:6px;background:var(--plate);color:var(--ink);max-width:460px}dialog::backdrop{background:#0008}dialog label{display:grid;gap:4px}#keystate{color:var(--dim)}
+#toast{position:fixed;left:50%;bottom:20px;translate:-50% 0;background:var(--ink);color:#fff;padding:10px 16px;border-radius:4px;max-width:90vw;visibility:hidden}#toast.on{visibility:visible}
+@media(max-width:760px){.mixer{gap:8px}.lists{grid-template-columns:1fr}header{flex-wrap:wrap;padding:10px 12px}#find{order:3;flex-basis:100%}main{padding:10px 12px 60px}.vol{margin-left:0}}
+@media(max-width:480px){.mixer{grid-template-columns:1fr}}
+.ios .vol,.ios .fade{display:none}.ios input,.ios select{font-size:16px}
+body{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
