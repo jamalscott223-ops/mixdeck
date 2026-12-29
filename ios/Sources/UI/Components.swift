@@ -42,7 +42,8 @@ func clock(_ seconds: Double) -> String {
     return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
 }
 func spokenLength(_ seconds: Double) -> String {
-    Duration.seconds(max(0, seconds)).formatted(.units(allowed: seconds >= 60 ? [.hours, .minutes] : [.seconds], width: .abbreviated))
+    let units: Set<Duration.UnitsFormatStyle.Unit> = seconds >= 60 ? [.hours, .minutes] : [.seconds]
+    return Duration.seconds(max(0, seconds)).formatted(.units(allowed: units, width: .abbreviated))
 }
 
 // MARK: - Artwork
