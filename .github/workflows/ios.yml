@@ -54,6 +54,9 @@ jobs:
           sudo xcode-select --switch "$app/Contents/Developer"
           xcodebuild -version
 
+      - name: Check that the code compiles
+        run: bash scripts/typecheck.sh
+
       - name: Install XcodeGen
         run: |
           brew install xcodegen
@@ -126,7 +129,8 @@ jobs:
           xcodebuild build-for-testing -project Mixdeck.xcodeproj -scheme Mixdeck \
             -destination "platform=iOS Simulator,id=$UDID" \
             -derivedDataPath "$RUNNER_TEMP/test-build" \
-            | tee "$RUNNER_TEMP/results/test-build.log" | xcbeautify --renderer github-actions
+            | tee "$RUNNER_TEMP/results/test-build.log" | xcbeautify --renderer github-actions \
+            || { grep -E 'error:' "$RUNNER_TEMP/results/test-build.log" | sort -u | head -40; exit 1; }
 
       - name: Run unit tests
         working-directory: ios
