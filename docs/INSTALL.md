@@ -14,7 +14,7 @@ Never put them in a chat, a GitHub page or this project.
 ## 2. Put AltStore on the iPhone (once)
 
 1. Plug in and unlock the iPhone. Tap **Trust** if asked.
-2. Open iTunes, sign in with your Apple ID click the iPhone button, open **Summary**, tick **Sync with this iPhone over Wi-Fi** and click **Apply**.
+2. Open iTunes, sign in with your Apple ID, click the iPhone button, open **Summary**, tick **Sync with this iPhone over Wi-Fi** and click **Apply**.
 3. Click the AltServer icon, choose **Install AltStore**, then your iPhone. Enter your Apple ID there.
 4. On the iPhone, open **Settings > General > VPN & Device Management** (the name varies), tap your Apple ID and tap **Trust**. This needs internet. If AltStore isn't on the Home Screen, restart the iPhone.
 5. Open **Settings > Privacy & Security > Developer Mode**, turn it on and restart. After the restart, unlock the iPhone, confirm, and enter your passcode. The switch only shows up once AltStore has been installed or the iPhone has been paired with developer tools.

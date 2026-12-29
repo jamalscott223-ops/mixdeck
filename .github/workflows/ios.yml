@@ -26,11 +26,13 @@ defaults:
 jobs:
   build:
     name: Test and build IPA
-    runs-on: macos-26
-    timeout-minutes: 60
+    # Intel, because jobs for the Apple silicon runners (macos-26) were timing out in the queue.
+    # Both images carry the same Xcode. The app itself is still built for arm64 iPhones.
+    runs-on: macos-26-intel
+    timeout-minutes: 90
     env:
-      # Must be installed on the macos-26 image:
-      # https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md
+      # Must be installed on the macos-26-intel image:
+      # https://github.com/actions/runner-images/blob/main/images/macos/macos-26-Readme.md
       XCODE_VERSION: "26.6"
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
