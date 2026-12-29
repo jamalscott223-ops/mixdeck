@@ -3,8 +3,8 @@ import SwiftUI
 // MARK: - Look
 
 extension ShapeStyle where Self == Color {
-    /// Orange deck: the main action colour, dark enough for text on white.
-    static var accent: Color { Color.deck(light: 0xB34700, dark: 0xFF8A33) }
+    /// Orange deck: the main action colour. Dark enough for text on white, and amber on black.
+    static var accent: Color { Color.deck(light: 0xB34700, dark: 0xFF9A1F) }
     /// Blue deck: anything Auto DJ does.
     static var dj: Color { Color.deck(light: 0x086E88, dark: 0x45C6E3) }
     /// The fill behind cards and grey buttons.
@@ -92,24 +92,67 @@ struct ArtworkPlaceholder: View {
 struct RemoteImage: View {
     let url: URL?
     var iconSize: CGFloat = 18
+    /// Used when the first picture can't be loaded.
+    var fallback: URL? = nil
+    var symbol = "music.note"
     @State private var loadedURL: URL?
     @State private var loaded: UIImage?
 
+    private var sources: [URL] { [url, fallback].compactMap { $0 } }
+
     private var image: UIImage? {
-        guard let url else { return nil }
-        return loadedURL == url ? loaded : ImageStore.cached(url)
+        let sources = self.sources
+        if let loadedURL, sources.contains(loadedURL) { return loaded }
+        for source in sources { if let hit = ImageStore.cached(source) { return hit } }
+        return nil
     }
 
     var body: some View {
-        ArtworkPlaceholder(seed: url?.path() ?? "", iconSize: iconSize)
+        let sources = self.sources
+        ArtworkPlaceholder(seed: sources.first?.path() ?? "", symbol: symbol, iconSize: iconSize)
             .overlay { if let image { Image(uiImage: image).resizable().scaledToFill().transition(.opacity) } }
             .clipped()
-            .task(id: url) {
-                guard let url else { return }
-                if let hit = ImageStore.cached(url) { loaded = hit; loadedURL = url; return }
-                guard let new = await ImageStore.load(url), !Task.isCancelled else { return }
-                withAnimation(.easeOut(duration: 0.2)) { loaded = new; loadedURL = url }
+            .task(id: sources) {
+                for source in sources {
+                    if let hit = ImageStore.cached(source) { loaded = hit; loadedURL = source; return }
+                    let new = await ImageStore.load(source)
+                    if Task.isCancelled { return }
+                    if let new {
+                        withAnimation(.easeOut(duration: 0.2)) { loaded = new; loadedURL = source }
+                        return
+                    }
+                }
             }
+    }
+}
+
+/// A square cover. YouTube thumbnails are cropped to their middle, like every music app does.
+struct SquareArt: View {
+    let url: URL?
+    let size: CGFloat
+    var fallback: URL? = nil
+    var symbol = "music.note"
+
+    /// Corners grow with the picture, so a big cover doesn't look sharp-edged.
+    static func radius(for size: CGFloat) -> CGFloat { size > 100 ? 14 : 8 }
+
+    init(url: URL?, size: CGFloat, fallback: URL? = nil, symbol: String = "music.note") {
+        self.url = url
+        self.size = size
+        self.fallback = fallback
+        self.symbol = symbol
+    }
+
+    /// The song's cover, sharper when it is shown large.
+    init(song: Song, size: CGFloat) {
+        self.init(url: size > 120 ? song.largeThumbnail : song.thumbnail, size: size, fallback: song.thumbnail)
+    }
+
+    var body: some View {
+        RemoteImage(url: url, iconSize: max(12, size * 0.3), fallback: fallback, symbol: symbol)
+            .frame(width: size, height: size)
+            .artworkEdge(radius: Self.radius(for: size))
+            .accessibilityHidden(true)
     }
 }
 
@@ -125,7 +168,7 @@ struct Artwork: View {
     }
 }
 
-/// Up to four thumbnails in a grid that keeps their shape.
+/// A square playlist cover made of up to four songs.
 struct Cover: View {
     let songs: [Song]
     let width: CGFloat
@@ -139,18 +182,19 @@ struct Cover: View {
             } else if let first = songs.first {
                 tile(first, width)
             } else {
-                ArtworkPlaceholder(seed: "", symbol: "music.note.list", iconSize: max(14, width * 0.16)).frame(width: width, height: width * 9 / 16)
+                ArtworkPlaceholder(seed: "", symbol: "music.note.list", iconSize: max(14, width * 0.26)).frame(width: width, height: width)
             }
         }
-        .artworkEdge(radius: width > 100 ? 12 : 7)
+        .artworkEdge(radius: SquareArt.radius(for: width))
         .accessibilityHidden(true)
     }
     private func tile(_ s: Song, _ w: CGFloat) -> some View {
-        RemoteImage(url: s.thumbnail, iconSize: max(10, w * 0.16)).frame(width: w, height: w * 9 / 16)
+        RemoteImage(url: w >= 120 ? s.largeThumbnail : s.thumbnail, iconSize: max(10, w * 0.26), fallback: s.thumbnail)
+            .frame(width: w, height: w)
     }
 }
 
-private extension View {
+extension View {
     /// Rounded corners with a hairline, so dark thumbnails keep an edge in dark mode.
     func artworkEdge(radius: CGFloat) -> some View {
         clipShape(.rect(cornerRadius: radius))
@@ -194,7 +238,8 @@ struct PlayButton: View {
     @Environment(WebPlayer.self) private var player
     @State private var taps = 0
 
-    private var isLoading: Bool { player.status == .loading && !player.needsTap }
+    private var isFinding: Bool { app.finding != nil && app.finding == app.queue.current?.songID }
+    private var isLoading: Bool { isFinding || player.status == .loading && !player.needsTap }
 
     var body: some View {
         Button { taps += 1; app.togglePlay() } label: {
@@ -206,7 +251,7 @@ struct PlayButton: View {
                 glyph.controlTarget()
             }
         }
-        .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+        .accessibilityLabel(player.isPlaying || isFinding ? "Pause" : "Play")   // pausing also stops the search for a video
         .accessibilityValue(isLoading ? "Loading" : "")
         .sensoryFeedback(.impact(weight: .light), trigger: taps)
     }
@@ -252,7 +297,7 @@ struct PlayShuffle: View {
     }
     private var shuffle: some View {
         Button { app.play(ids, shuffled: true) } label: {
-            Label("Shuffle", systemImage: "shuffle").font(.headline)
+            Label("Shuffle", systemImage: "shuffle").font(.headline).foregroundStyle(.accent)
                 .padding(.vertical, 14).padding(.horizontal, Space.margin).frame(maxWidth: .infinity)
                 .background(Color(uiColor: .tertiarySystemFill), in: .rect(cornerRadius: 14))
         }
@@ -273,26 +318,34 @@ struct SongRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var isCurrent: Bool { app.queue.current?.songID == song.id }
+    private var isFinding: Bool { app.finding == song.id }
+    /// Large text needs the whole width for the title.
+    private var length: String? {
+        guard !typeSize.isAccessibilitySize, !song.unplayable, let seconds = song.duration, seconds > 0 else { return nil }
+        return clock(seconds)
+    }
 
     var body: some View {
-        HStack(spacing: Space.xs) {
+        HStack(spacing: 0) {
             Button(action: play) {
                 HStack(spacing: Space.m) {
-                    Artwork(url: song.thumbnail, width: 72).overlay { if isCurrent { PlayingBadge() } }
+                    SquareArt(song: song, size: 52).overlay { if isFinding { FindingBadge() } else if isCurrent { PlayingBadge() } }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(song.title).font(.body.weight(isCurrent ? .semibold : .regular))
                             .foregroundStyle(isCurrent ? AnyShapeStyle(.accent) : AnyShapeStyle(.primary))
-                            .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
-                        Text(detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                            .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                        if !detail.isEmpty {
+                            Text(detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                        }
                     }
                     .multilineTextAlignment(.leading)
                     Spacer(minLength: 0)
+                    if let length { Text(length).font(.footnote).monospacedDigit().foregroundStyle(.secondary) }
                 }
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(song.title), \(detail)\(isCurrent ? ", now playing" : "")")
-            // Opens inside the page: a system menu could cover the video.
+            .accessibilityLabel(spoken)
             Button { panels.show(.song(song, playlist: playlist)) } label: { Image(systemName: "ellipsis").foregroundStyle(.secondary).controlTarget() }
                 .buttonStyle(.borderless)
                 .accessibilityLabel("More for \(song.title)")
@@ -306,11 +359,26 @@ struct SongRow: View {
 
     private var detail: String {
         if song.unplayable { return "YouTube won’t play it here" }
-        return [song.artist, note ?? song.duration.map(clock)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        return [song.artist, note].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private var spoken: String {
+        let state = isFinding ? "finding it on YouTube" : isCurrent ? "now playing" : nil
+        return [song.title, detail, length, state].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 }
 
-/// Moving bars over the thumbnail of the song that is on.
+/// Over the cover while the song's video is being looked up.
+private struct FindingBadge: View {
+    var body: some View {
+        ProgressView().controlSize(.small).tint(Color.white)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black.opacity(0.5), in: .rect(cornerRadius: 8))
+            .accessibilityHidden(true)
+    }
+}
+
+/// Moving bars over the cover of the song that is on.
 private struct PlayingBadge: View {
     @Environment(WebPlayer.self) private var player
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -319,7 +387,7 @@ private struct PlayingBadge: View {
             .font(.headline).foregroundStyle(Color.white)
             .symbolEffect(.variableColor.iterative, isActive: player.isPlaying && !reduceMotion)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.black.opacity(0.5), in: .rect(cornerRadius: 7))
+            .background(Color.black.opacity(0.5), in: .rect(cornerRadius: 8))
             .accessibilityHidden(true)
     }
 }
@@ -357,7 +425,7 @@ struct SongActions {
     func share() { openShareSheet(song.watchURL, in: app) }
 }
 
-/// The same actions as a system menu, for places where no video can be playing behind it.
+/// The same actions as a system menu.
 struct SongMenu: View {
     let song: Song
     var playlist: UUID?
@@ -395,8 +463,8 @@ struct SongMenu: View {
 
 // MARK: - Panels
 
-/// Options shown inside the page. System menus can open over the video, which YouTube doesn't allow; a panel only ever
-/// covers the area above the mini-player, or below the video in Now Playing.
+/// Options shown inside the page. A panel covers the area above the mini-player. In Now Playing it stays below the video
+/// while that is showing, because the video is drawn on top of the page.
 @MainActor @Observable
 final class Panels {
     enum Kind: Equatable { case song(Song, playlist: UUID?), sleep }
@@ -503,7 +571,7 @@ private struct SongPanel: View {
 
     private var header: some View {
         HStack(spacing: Space.m) {
-            Artwork(url: live.thumbnail, width: 72)
+            SquareArt(song: live, size: 52)
             VStack(alignment: .leading, spacing: 2) {
                 Text(live.title).font(.headline).lineLimit(2)
                 Text(live.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)

@@ -33,6 +33,7 @@ struct ImportView: View {
     @State private var list = ""
     @State private var discarding: ImportJob?
     @State private var hasSpotify = false
+    @State private var choosesFile = false
     @FocusState private var isTyping: Bool
 
     var body: some View {
@@ -152,7 +153,7 @@ struct ImportView: View {
         } description: {
             Text("\(service.reason)\n\n\(service.alternative)")
         } actions: {
-            if service != .spotifyOther { Button("Paste a Song List", action: openList).buttonStyle(.borderedProminent) }
+            if service != .notAPlaylist { Button("Paste a Song List", action: openList).buttonStyle(.borderedProminent) }
         }
     }
 
@@ -172,7 +173,8 @@ struct ImportView: View {
     private var songList: some View {
         let count = TextList.parse(list).count
         return Section {
-            DisclosureGroup("Paste a song list instead", isExpanded: $showsList) {
+            DisclosureGroup("Use a song list or file", isExpanded: $showsList) {
+                Button("Choose a CSV or Text File", systemImage: "doc") { choosesFile = true }
                 TextField("Artist - Title, one song per line", text: $list, axis: .vertical)
                     .lineLimit(5...12)
                     .autocorrectionDisabled()
@@ -181,14 +183,18 @@ struct ImportView: View {
             }
         }
         .id("songList")
+        .fileImporter(isPresented: $choosesFile, allowedContentTypes: [.commaSeparatedText, .plainText]) { result in
+            if case .success(let url) = result { importFile(url) }
+        }
     }
 
     private var supported: some View {
         Section("Which Links Work") {
             support("checkmark.circle.fill", "YouTube and YouTube Music", "Public and unlisted playlists. No setup.")
-            support(hasSpotify ? "checkmark.circle.fill" : "key", "Spotify", "Playlists made by people, not by Spotify itself. Needs a one-time setup with a Premium account.")
-            if !hasSpotify { Button("Set Up Spotify") { app.open(.settings) } }
-            support("doc.on.clipboard", "Musi, Demus, Apple Music, SoundCloud, Deezer, TIDAL, Amazon Music", "Their links can’t be read. Paste the songs as a list instead.")
+            support("checkmark.circle.fill", "Spotify", "Public playlists of any length, albums and songs. No setup.")
+            support("checkmark.circle.fill", "Apple Music", "Public playlists, albums and songs. The first 100 songs of each.")
+            support("checkmark.circle.fill", "Musi, SoundCloud, Deezer and TIDAL", "Public playlists. No setup.")
+            support("doc.on.clipboard", "Demus and Amazon Music", "Their links can’t be read. Paste the songs as a list instead.")
         }
     }
 
@@ -281,7 +287,6 @@ struct ImportView: View {
     }
 
     private func signInThenRetry() {
-        app.player.pause()   // the sign-in page covers the video
         Task {
             do {
                 try await app.spotify.signIn()
@@ -306,6 +311,15 @@ struct ImportView: View {
     private func importList() {
         review(ImportedPlaylist(name: "Pasted Songs", source: "a pasted list", tracks: TextList.parse(list)), url: nil)
         list = ""
+        showsList = false
+    }
+
+    private func importFile(_ url: URL) {
+        let isOpen = url.startAccessingSecurityScopedResource()
+        defer { if isOpen { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else { return fail(.message("That file couldn’t be opened.")) }
+        let name = url.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "_", with: " ")
+        review(ImportedPlaylist(name: name, source: "a file", tracks: TextList.parse(String(decoding: data, as: UTF8.self))), url: nil)
         showsList = false
     }
 
@@ -363,28 +377,26 @@ struct ImportReview: View {
     private func content(_ job: ImportJob) -> some View {
         List {
             summary(job)
-            if needsGoAhead(job) { goAhead(job) } else {
-                if let problem = app.matchProblem, !job.isMatchingDone, !isMatching { banner(problem) }
-                rows(job)
-            }
+            if needsGoAhead(job) { goAhead(job) } else if let problem = app.matchProblem, !job.isMatchingDone, !isMatching { banner(problem) }
+            rows(job)
         }
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("Review Import")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { Button("Delete Import", systemImage: "trash") { confirmsDelete = true } }
         // The keyboard leaves too little room for the button on a small iPhone.
-        .safeAreaInset(edge: .bottom) { if !needsGoAhead(job), !isNaming { addButton(job) } }
+        .safeAreaInset(edge: .bottom) { if !isNaming { addButton(job) } }
         .onAppear(perform: appeared)
         .onChange(of: job.isMatchingDone) { _, done in if done { announce("Matching finished. \(counts(job))") } }
         .alert("Delete this import?", isPresented: $confirmsDelete) {
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive) { delete() }
         } message: { Text("The matches found so far will be lost. Playlists you already added stay.") }
-        .alert("Some songs have no video yet", isPresented: $confirmsAdd) {
+        .alert("Some songs weren’t found", isPresented: $confirmsAdd) {
             Button("Add and Keep the Rest for Later") { add(keepingRest: true) }
             Button("Add Without Them") { add(keepingRest: false) }
             Button("Cancel", role: .cancel) {}
-        } message: { Text("\(countOfSongs(job.count(.waiting) + job.count(.missing))) can’t be added yet. If you keep them, find them later under Import Playlist and they join the same playlist.") }
+        } message: { Text("\(countOfSongs(job.count(.missing))) can’t be added yet. If you keep them, find them later under Import Playlist and they join the same playlist.") }
     }
 
     // MARK: Summary
@@ -438,7 +450,10 @@ struct ImportReview: View {
             note("\(job.unavailable == 1 ? "1 entry was" : "\(job.unavailable) entries were") left out because \(job.source) lists them as deleted, private or not songs.")
         }
         if job.source == "YouTube", !hasKey, job.rows.count + job.unavailable == 200 {
-            note("Without a YouTube key, only the first 200 songs can be read. Add a key in Settings and import the link again to get them all.")
+            note("YouTube listed 200 songs this time. If your playlist is longer, import the link again later.")
+        }
+        if SharePages.firstHundredOnly.contains(job.source), job.rows.count + job.unavailable == 100 {
+            note("\(job.source) shows other apps only the first 100 songs. For a longer playlist, \(job.source == "Spotify" ? "sign in to Spotify under Settings, or " : "")save it as a CSV file with a playlist exporter and open that under Import Playlist.")
         }
         if let id = job.playlistID, let name = library.playlist(id)?.name {
             note("These join “\(name)”, which already has the others.")
@@ -452,15 +467,10 @@ struct ImportReview: View {
         let count = job.rows.filter(\.needsSearch).count, left = SearchBudget.left
         return Section {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Find these songs on YouTube").font(.headline)
-                if hasKey {
-                    Text("This may use up to \(count) of the \(left) searches you have left today. Songs already in your library don’t use any.")
-                    if count > left { Text("YouTube allows 100 searches a day, so the rest continue another day. Your progress is saved, and you can add what’s found at any time.") }
-                    Button("Start Matching") { resume() }.buttonStyle(BigButtonStyle()).padding(.top, 4)
-                } else {
-                    Text("Mixdeck looks for \(countOfSongs(count)), one at a time. Your progress is saved, and you can add what’s found at any time.")
-                    Button("Start Matching") { resume() }.buttonStyle(BigButtonStyle()).padding(.top, 4)
-                }
+                Text("Ready to add").font(.headline)
+                Text("Add the playlist now, and Mixdeck finds each song on YouTube when it plays. To see the matches before you add it, check them first.")
+                if hasKey, count > left { Text("You have \(left) YouTube searches left today. After that, Mixdeck searches without your key.") }
+                Button { resume() } label: { Text("Check Matches First").controlTarget() }.buttonStyle(.borderless)
             }
             .padding(.vertical, 6)
         }
@@ -499,7 +509,7 @@ struct ImportReview: View {
             if filter != .all || job.count(.review) + job.count(.missing) > 0 { filterPicker(job) }
             if job.rows.isEmpty {
                 ContentUnavailableView("No songs", systemImage: "music.note.list", description: Text("This import has nothing to add."))
-            } else if job.isMatchingDone, job.playable.isEmpty, filter == .all {
+            } else if job.isMatchingDone, job.ready.isEmpty, filter == .all {
                 Label("None of these songs has a video yet. Open one to search with different words.", systemImage: "magnifyingglass").font(.subheadline)
             } else if shown.isEmpty {
                 Label(filter == .check ? "Nothing needs checking." : "No songs are missing.", systemImage: "checkmark.circle").foregroundStyle(.secondary)
@@ -535,12 +545,12 @@ struct ImportReview: View {
     }
 
     private func addButton(_ job: ImportJob) -> some View {
-        let songs = countOfSongs(job.playable.count)
+        let songs = countOfSongs(job.ready.count)
         return Button(job.playlistID == nil ? "Add Playlist (\(songs))" : "Add \(songs)") {
-            if job.rows.contains(where: { $0.state == .waiting || $0.state == .missing }) { confirmsAdd = true } else { add(keepingRest: false) }
+            if job.rows.contains(where: { $0.state == .missing }) { confirmsAdd = true } else { add(keepingRest: false) }
         }
         .buttonStyle(BigButtonStyle())
-        .disabled(job.playable.isEmpty)
+        .disabled(job.ready.isEmpty)
         .accessibilityIdentifier("addPlaylistButton")
         .padding(.horizontal, 20).padding(.vertical, 10)
         .background(.bar)
@@ -592,7 +602,7 @@ struct ImportReview: View {
         MatchRunner.pause(jobID)
         var ready = job
         ready.id = UUID()
-        ready.rows = job.playable
+        ready.rows = job.ready
         var playlist = library.finish(ready)
         if let first = job.playlistID, library.playlist(first) != nil {
             library.add(library.playlist(playlist)?.songIDs ?? [], to: first)
@@ -601,7 +611,7 @@ struct ImportReview: View {
         }
         if keepingRest {
             var rest = job
-            rest.rows = job.rows.filter { $0.state == .waiting || $0.state == .missing }
+            rest.rows = job.rows.filter { $0.state == .missing }
             rest.unavailable = 0
             rest.playlistID = playlist
             library.update(rest)
@@ -627,7 +637,7 @@ private struct MatchRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Artwork(url: row.state == .skipped ? nil : row.chosen.flatMap(thumbnail), width: 72)
+            SquareArt(url: row.track.art ?? row.chosen.flatMap(thumbnail), size: 52)
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.track.title).lineLimit(2)
                 if !row.track.artist.isEmpty { Text(row.track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1) }
@@ -646,7 +656,7 @@ private struct MatchRow: View {
 
     private var symbol: String {
         switch row.state {
-        case .waiting: "circle.dashed"
+        case .waiting: "music.note"
         case .matched: "checkmark.circle.fill"
         case .review: "questionmark.circle"
         case .missing: "exclamationmark.magnifyingglass"
@@ -664,7 +674,7 @@ private struct MatchRow: View {
     }
     private var result: String {
         switch row.state {
-        case .waiting: return "Not searched yet"
+        case .waiting: return row.track.duration.map(clock) ?? "Found when it plays"
         case .missing: return "Not found. Tap to search again."
         case .skipped: return "Won’t be added"
         case .matched, .review:

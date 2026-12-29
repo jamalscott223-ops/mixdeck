@@ -15,17 +15,22 @@ An iPhone music player for YouTube, with playlist import and an optional Auto DJ
 
 | Link | Works? | Needs |
 | --- | --- | --- |
-| YouTube and YouTube Music playlists | Yes, up to 200 songs without a key | Nothing. A free YouTube key lifts the 200 limit |
-| Spotify playlists | Yes, through Spotify's API | A Spotify Premium account's own Client ID |
-| Spotify's own editorial playlists | No | Spotify blocks them for other apps |
-| Musi, Demus, Apple Music, SoundCloud, Deezer, TIDAL, Amazon Music | No | They don't let an app like this read a playlist from its link. Paste the song list as text instead |
+| YouTube and YouTube Music playlists | Yes, any length | Nothing |
+| Spotify playlists, albums and songs | Yes, any length | Nothing |
+| Musi, SoundCloud and Deezer | Yes, any length | Nothing |
+| Apple Music | Yes, the first 100 songs | Nothing |
+| TIDAL | Yes. Tested up to 50 songs | Nothing |
+| Demus and Amazon Music | No | Their links don't show the songs. Paste the list as text, or open a CSV file |
+
+These read the public page behind the link. The pages aren't official interfaces, so an import can stop working when a service changes its site.
+
+Songs from other services are matched to a YouTube video the first time they play, so one queue or Auto DJ set can mix every source.
 
 ## Limits
 
-- Music stops when the phone locks or you leave the app. YouTube requires its video to stay on screen.
+- Music is meant to keep playing when the phone locks or you leave the app. YouTube normally keeps that for Premium members, so it could stop working at any time.
 - Auto DJ makes clean cuts, not crossfades or beat-matched mixes. YouTube gives apps no raw audio or volume control on iPhone.
 - Searching needs no key. Mixdeck reads YouTube's public results page, which isn't an official interface, so it can stop working when YouTube changes its site. Adding your own free YouTube Data API key makes it use the official search instead (100 searches a day, then the page again).
-- Song radio with new songs needs your own free ListenBrainz token. Without it, radio uses your library.
 
 Keys and sign-ins are stored in the iPhone's Keychain. None are in this repository.
 

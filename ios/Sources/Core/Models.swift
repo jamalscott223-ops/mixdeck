@@ -1,6 +1,6 @@
 import Foundation
 
-/// A playable song. `id` is the YouTube video ID.
+/// A song. `id` is its YouTube video ID, or a "song-…" ID when it came from another service and is found on YouTube later.
 struct Song: Codable, Identifiable, Hashable {
     let id: String
     var title: String
@@ -22,8 +22,24 @@ struct Song: Codable, Identifiable, Hashable {
     var lyricsOffset = 0.0
     /// When YouTube's details were last read. They are refreshed before 30 days pass.
     var refreshedAt = Date()
+    /// The YouTube video found for a song from another service.
+    var video: String?
+    /// The cover from the service the song came from.
+    var art: URL?
+
+    /// The video that plays. Nil until one has been found.
+    var videoID: String? { video ?? (isFromElsewhere ? nil : id) }
+    var isFromElsewhere: Bool { id.hasPrefix(Self.elsewhere) }
+    private static let elsewhere = "song-"
+    /// The same title and artist always give the same ID, so a song in two playlists is one song.
+    static func elsewhereID(title: String, artist: String) -> String {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325   // FNV-1a
+        for byte in "\(title)|\(artist)".lowercased().utf8 { hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3 }
+        return elsewhere + String(hash, radix: 16)
+    }
 
     enum CodingKeys: String, CodingKey {
+        case video, art
         case id, title, artist, duration, genre, energy, liked, addedAt, playCount, skipCount, lastPlayed, unplayable, taste, lyricsOffset, refreshedAt
     }
 
@@ -32,9 +48,13 @@ struct Song: Codable, Identifiable, Hashable {
         guard let duration, duration > 0 else { return 210 }
         return duration
     }
-    var thumbnail: URL? { URL(string: "https://i.ytimg.com/vi/\(id)/mqdefault.jpg") }
-    var largeThumbnail: URL? { URL(string: "https://i.ytimg.com/vi/\(id)/hqdefault.jpg") }
-    var watchURL: URL { URL(string: "https://www.youtube.com/watch?v=\(id)")! }
+    var thumbnail: URL? { art ?? videoID.flatMap { URL(string: "https://i.ytimg.com/vi/\($0)/mqdefault.jpg") } }
+    /// Not every video has this one, so `thumbnail` stands by.
+    var largeThumbnail: URL? { art ?? videoID.flatMap { URL(string: "https://i.ytimg.com/vi/\($0)/maxresdefault.jpg") } }
+    var watchURL: URL {
+        if let videoID { return URL(string: "https://www.youtube.com/watch?v=\(videoID)")! }
+        return Net.url("https://www.youtube.com/results", ["search_query": "\(artist) \(title)"])
+    }
 }
 
 struct Playlist: Codable, Identifiable, Hashable {
@@ -200,6 +220,8 @@ extension Song {
         taste = min(3, max(-3, r.value(.taste, or: 0)))
         lyricsOffset = r.value(.lyricsOffset, or: 0)
         refreshedAt = r.value(.refreshedAt, or: Date())
+        video = r.maybe(.video)
+        art = r.maybe(.art)
     }
 }
 

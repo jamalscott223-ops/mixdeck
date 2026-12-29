@@ -343,7 +343,7 @@ private struct DJPlan: View {
         let song = library.songOrUnknown(item.songID)
         return HStack(spacing: Space.s) {
             HStack(spacing: Space.m) {
-                Artwork(url: song.thumbnail, width: 64)
+                SquareArt(song: song, size: 48)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(song.title).font(.body).lineLimit(2)
                     Text(song.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)

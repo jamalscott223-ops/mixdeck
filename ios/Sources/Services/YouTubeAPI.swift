@@ -22,26 +22,46 @@ actor SearchMemory {
 enum ResultsPage {
     /// Nil when the page doesn't look as expected. An empty list means YouTube found nothing.
     static func videos(in page: Data) -> [VideoCandidate]? {
-        guard let start = page.range(of: Data("var ytInitialData = ".utf8)),
-              let end = page.range(of: Data(";</script>".utf8), in: start.upperBound..<page.endIndex),
-              let json = try? JSONSerialization.jsonObject(with: page.subdata(in: start.upperBound..<end.lowerBound)) else { return nil }
+        guard let json = json(page) else { return nil }
         var found: [VideoCandidate] = []
         var seen = Set<String>()
-        collect(json) { video in if seen.insert(video.id).inserted { found.append(video) } }
+        collect("videoRenderer", in: json) { video in
+            // Live streams have no length. Anything under 45 seconds is a Short or a teaser.
+            guard let id = video["videoId"] as? String, id.count == 11, let title = text(video["title"]),
+                  let length = text(video["lengthText"]).flatMap(seconds), length >= 45, seen.insert(id).inserted else { return }
+            found.append(VideoCandidate(id: id, title: title, channel: text(video["ownerText"]) ?? text(video["longBylineText"]) ?? "", duration: length))
+        }
         return found
     }
 
-    private static func collect(_ node: Any, _ add: (VideoCandidate) -> Void) {
-        if let list = node as? [Any] { for item in list { collect(item, add) } }
-        guard let object = node as? [String: Any] else { return }
-        guard let video = object["videoRenderer"] as? [String: Any] else {
-            for value in object.values { collect(value, add) }
-            return
+    /// The same for a search that asked for playlists.
+    static func playlists(in page: Data) -> [FoundList]? {
+        guard let json = json(page) else { return nil }
+        var found: [FoundList] = []
+        collect("lockupViewModel", in: json) { item in
+            let link = "https://www.youtube.com/playlist?list=\(item["contentId"] as? String ?? "")"
+            let about = PageData.at(item, "metadata", "lockupMetadataViewModel")
+            guard case .youtubePlaylist(let id)? = ImportLink.parse(link), !id.hasPrefix("RD"), let title = PageData.at(about, "title", "content") as? String else { return }
+            let rows = PageData.at(about, "metadata", "contentMetadataViewModel", "metadataRows") as? [[String: Any]] ?? []
+            let owner = (rows.first?["metadataParts"] as? [Any])?.first.flatMap { PageData.at($0, "text", "content") as? String }
+            var count: String?, art: String?
+            if let image = item["contentImage"] {
+                collect("thumbnailBadgeViewModel", in: image) { if count == nil { count = $0["text"] as? String } }
+                collect("image", in: image) { if art == nil { art = ($0["sources"] as? [[String: Any]])?.first?["url"] as? String } }
+            }
+            found.append(FoundList(title: title, detail: Catalog.detail(owner, count), artwork: art.flatMap { URL(string: $0) }, link: link))
         }
-        // Live streams have no length. Anything under 45 seconds is a Short or a teaser.
-        guard let id = video["videoId"] as? String, id.count == 11, let title = text(video["title"]),
-              let length = text(video["lengthText"]).flatMap(seconds), length >= 45 else { return }
-        add(VideoCandidate(id: id, title: title, channel: text(video["ownerText"]) ?? text(video["longBylineText"]) ?? "", duration: length))
+        return found
+    }
+
+    static func json(_ page: Data) -> Any? { PageData.json(in: page, after: "var ytInitialData = ", before: ";</script>") }
+
+    /// Calls `add` for every object stored under this name, in the order lists give them.
+    static func collect(_ name: String, in node: Any, _ add: ([String: Any]) -> Void) {
+        if let list = node as? [Any] { for item in list { collect(name, in: item, add) } }
+        guard let object = node as? [String: Any] else { return }
+        if let match = object[name] as? [String: Any] { return add(match) }
+        for value in object.values { collect(name, in: value, add) }
     }
 
     /// YouTube writes text either whole or in pieces.
@@ -132,8 +152,7 @@ struct YouTubeAPI {
 
     /// The results page anyone sees without signing in. It isn't an official interface, so YouTube can change it at any time.
     private func publicSearch(_ text: String, limit: Int, words: String) async throws -> [VideoCandidate] {
-        var request = Net.named(Net.url("https://www.youtube.com/results", ["search_query": text, "sp": "EgIQAQ=="]))   // videos only
-        request.setValue("en-US,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        let request = Net.page(Net.url("https://www.youtube.com/results", ["search_query": text, "sp": "EgIQAQ=="]))   // videos only
         let (data, http) = try await Net.patient(request, with: send)
         if http.statusCode == 429 { throw AppError.message("YouTube is limiting searches. Try again in a few minutes.") }
         guard http.statusCode == 200, let found = ResultsPage.videos(in: data) else {

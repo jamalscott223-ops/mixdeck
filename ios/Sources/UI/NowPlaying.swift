@@ -1,60 +1,94 @@
+import AVKit
 import SwiftUI
 
 struct NowPlayingView: View {
     enum Page: String, CaseIterable, Identifiable { case player = "Playing", queue = "Queue", lyrics = "Lyrics"; var id: Self { self } }
     @Environment(AppModel.self) private var app
+    @Environment(WebPlayer.self) private var player
     @Environment(VideoPlacement.self) private var placement
     @State private var page = Page.player
+
+    /// The video also shows when it has to be tapped before it plays.
+    private var showsVideo: Bool { app.currentSong != nil && (app.showsVideo || player.needsTap) }
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            // The video is drawn here by RootView. Nothing may cover it, so every control sits below.
-            Color.black.frame(height: placement.full.height).accessibilityHidden(true)
-            content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay { PanelHost(isActive: app.showsNowPlaying) }
+            content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        // RootView draws the video on top of this page, so a panel has to stay below it.
+        .overlay { PanelHost(isActive: app.showsNowPlaying).padding(.top, showsVideo ? placement.video.maxY : 0) }
         .overlay(alignment: .bottom) { ToastView() }
-        .background { Backdrop(url: app.currentSong?.thumbnail).ignoresSafeArea() }
+        .background { Backdrop(song: app.currentSong).ignoresSafeArea() }
         .accessibilityAction(.escape) { app.showsNowPlaying = false }
     }
 
+    // MARK: Header
+
     private var header: some View {
-        HStack(spacing: 0) {
-            IconButton(title: "Close", symbol: "chevron.down") { app.showsNowPlaying = false }
-            Group {
-                if app.dj == .running {
-                    Label(app.currentSection?.name ?? "Your queue", systemImage: "dial.medium").foregroundStyle(.dj)
-                        .accessibilityLabel("Auto DJ, \(app.currentSection?.name ?? "your queue")")
-                } else {
-                    Text("Now Playing").foregroundStyle(.secondary)
+        ZStack {
+            source.padding(.horizontal, 104)   // keeps clear of the buttons and stays centred
+            HStack(spacing: 0) {
+                Button { app.showsNowPlaying = false } label: {
+                    Image(systemName: "chevron.down").font(.body.weight(.semibold))
+                        .frame(width: 34, height: 34).background(Color.primary.opacity(0.12), in: .circle)
+                        .controlTarget()
                 }
+                .accessibilityLabel("Close")
+                Spacer(minLength: 0)
+                if app.currentSong != nil { videoToggle }
             }
-            .font(.subheadline.weight(.semibold)).lineLimit(1)
-            .frame(maxWidth: .infinity)
-            Color.clear.frame(width: 44, height: 44)   // keeps the title centred; a menu here would open over the video
+            .buttonStyle(PressStyle())
         }
-        .font(.title3)
-        .padding(.horizontal, Space.s)
+        .padding(.leading, Space.m).padding(.trailing, Space.margin)
         .frame(height: VideoPlacement.headerHeight)
         .contentShape(.rect)
         .gesture(DragGesture(minimumDistance: 20).onEnded { if $0.translation.height > 40 { app.showsNowPlaying = false } })
-        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)   // the bar has a fixed height
     }
+
+    @ViewBuilder private var source: some View {
+        if app.dj == .running {
+            Label(app.currentSection?.name ?? "Your queue", systemImage: "dial.medium")
+                .font(.subheadline.weight(.semibold)).foregroundStyle(.dj).lineLimit(1)
+                .accessibilityLabel("Auto DJ, \(app.currentSection?.name ?? "your queue")")
+        } else {
+            Text("YouTube").font(.footnote.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
+                .accessibilityLabel("Playing from YouTube")
+        }
+    }
+
+    private var videoToggle: some View {
+        Button { app.showsVideo.toggle() } label: {
+            Label(app.showsVideo ? "Image" : "Video", systemImage: app.showsVideo ? "photo" : "play.rectangle")
+                .font(.footnote.weight(.semibold)).lineLimit(1)
+                .padding(.horizontal, Space.m).frame(height: 34)
+                .background(Color.primary.opacity(0.12), in: .capsule)
+                .frame(minHeight: 44).contentShape(.rect)
+        }
+        .accessibilityLabel(app.showsVideo ? "Show Cover Art" : "Show Video")
+    }
+
+    // MARK: Pages
 
     @ViewBuilder private var content: some View {
         if let song = app.currentSong {
             VStack(spacing: 0) {
                 Picker("View", selection: $page) { ForEach(Page.allCases) { Text($0.rawValue).tag($0) } }
                     .pickerStyle(.segmented)
-                    .padding(.horizontal, Space.margin).padding(.vertical, Space.m)
-                switch page {
-                case .player: PlayerPage(song: song) { page = .queue }
-                case .queue: QueuePage()
-                case .lyrics: LyricsPage(song: song)
+                    .padding(.horizontal, Space.margin)
+                    .frame(height: VideoPlacement.pickerHeight)
+                if showsVideo { still(of: song) }
+                Group {
+                    switch page {
+                    case .player: PlayerPage(song: song, showsCover: !showsVideo) { page = $0 }
+                    case .queue: QueuePage()
+                    case .lyrics: LyricsPage(song: song)
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if page != .player { PageControls(song: song) }
             }
         } else {
             ContentUnavailableView {
@@ -66,22 +100,64 @@ struct NowPlayingView: View {
             }
         }
     }
+
+    /// Holds the video's place, and is what shows there until this page has finished opening.
+    private func still(of song: Song) -> some View {
+        RemoteImage(url: song.largeThumbnail, iconSize: 40, fallback: song.thumbnail)
+            .frame(width: placement.video.width, height: placement.video.height)
+            .clipShape(.rect(cornerRadius: 12))
+            .accessibilityHidden(true)
+    }
 }
 
-/// A soft wash of the thumbnail's colours behind the controls.
+/// Play and skip stay within reach on the Queue and Lyrics pages.
+private struct PageControls: View {
+    let song: Song
+    @Environment(AppModel.self) private var app
+    var body: some View {
+        HStack(spacing: Space.m) {
+            SquareArt(song: song, size: 44)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(song.title).font(.subheadline.weight(.semibold))
+                Text(song.artist).font(.footnote).foregroundStyle(.secondary)
+            }
+            .lineLimit(1)
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 0)
+            HStack(spacing: 0) {
+                PlayButton(size: .title2)
+                IconButton(title: "Next song", symbol: "forward.fill") { app.skip() }
+            }
+            .font(.title3).buttonStyle(.plain)
+        }
+        .padding(.leading, Space.margin).padding(.trailing, Space.m).padding(.vertical, Space.s)
+        .background(.bar)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
+}
+
+/// The cover's colours, washed over the whole page. They fade downwards so the words stay readable.
 private struct Backdrop: View {
-    let url: URL?
+    let song: Song?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         Color(uiColor: .systemBackground)
             .overlay {
-                if !reduceTransparency {
-                    RemoteImage(url: url)
-                        .blur(radius: 70, opaque: true)
-                        .opacity(scheme == .dark ? 0.32 : 0.18)
-                        .mask { LinearGradient(colors: [Color.black, Color.black.opacity(0.35)], startPoint: .top, endPoint: .bottom) }
+                if let song, !reduceTransparency {
+                    RemoteImage(url: song.thumbnail)
+                        .blur(radius: 80, opaque: true)
+                        .saturation(1.5)
+                        .brightness(scheme == .dark ? -0.15 : 0.1)
+                        .opacity(scheme == .dark ? 0.6 : 0.3)
+                        .mask {
+                            LinearGradient(stops: [
+                                Gradient.Stop(color: Color.black, location: 0),
+                                Gradient.Stop(color: Color.black.opacity(0.5), location: 0.6),
+                                Gradient.Stop(color: Color.black.opacity(0.25), location: 1),
+                            ], startPoint: .top, endPoint: .bottom)
+                        }
                 }
             }
             .clipped()
@@ -93,25 +169,29 @@ private struct Backdrop: View {
 
 private struct PlayerPage: View {
     let song: Song
-    let showQueue: () -> Void
+    let showsCover: Bool
+    let open: (NowPlayingView.Page) -> Void
     @Environment(AppModel.self) private var app
     @Environment(Panels.self) private var panels
+    @Environment(VideoPlacement.self) private var placement
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         ScrollView {
             VStack(spacing: Space.xl) {
+                if showsCover { CoverArt(song: song, size: placement.coverSize(largeText: typeSize.isAccessibilitySize)) }
                 VStack(spacing: Space.m) {
                     title
                     PlayerNotice(song: song)
                     Scrubber()
                     Transport()
+                    shortcuts
                 }
                 upNext
                 DJPanel()
-                extras
+                radio
             }
-            .padding(.horizontal, Space.margin).padding(.top, Space.xs).padding(.bottom, Space.xxl)
+            .padding(.horizontal, Space.margin).padding(.top, showsCover ? Space.xs : Space.l).padding(.bottom, Space.xxl)
         }
     }
 
@@ -133,9 +213,9 @@ private struct PlayerPage: View {
 
     @ViewBuilder private var upNext: some View {
         if let next = app.queue.upNext.first.flatMap({ app.library.song($0.songID) }) {
-            Button(action: showQueue) {
+            Button { open(.queue) } label: {
                 HStack(spacing: Space.m) {
-                    Artwork(url: next.thumbnail, width: 64)
+                    SquareArt(song: next, size: 48)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Up Next").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         Text(next.title).font(.subheadline.weight(.medium)).lineLimit(1)
@@ -153,23 +233,29 @@ private struct PlayerPage: View {
         }
     }
 
-    private var extras: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: Space.m) { sleepTimer; radio }
-            VStack(spacing: Space.m) { sleepTimer; radio }
+    private var shortcuts: some View {
+        HStack(spacing: 0) {
+            shortcut("Show Queue", "list.bullet") { open(.queue) }
+            shortcut("Show Lyrics", "quote.bubble") { open(.lyrics) }
+            RoutePicker().frame(width: 44, height: 44).frame(maxWidth: .infinity)
+            sleepTimer.frame(maxWidth: .infinity)
         }
+        .font(.title3)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+    private func shortcut(_ title: String, _ symbol: String, _ action: @escaping () -> Void) -> some View {
+        IconButton(title: title, symbol: symbol, action: action).buttonStyle(.plain).foregroundStyle(.secondary).frame(maxWidth: .infinity)
     }
     private var sleepTimer: some View {
         Button { panels.show(.sleep) } label: {
-            pill("moon.zzz", on: app.sleep != nil) {
-                switch app.sleep {
-                case .at(let date): Text(date, style: .timer).monospacedDigit()
-                case .endOfSong: Text("End of song")
-                case nil: Text("Sleep Timer")
-                }
+            HStack(spacing: Space.xs) {
+                Image(systemName: app.sleep == nil ? "moon.zzz" : "moon.zzz.fill")
+                if case .at(let date)? = app.sleep { Text(date, style: .timer).font(.caption.weight(.medium)).monospacedDigit().fixedSize() }
             }
+            .foregroundStyle(app.sleep == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.accent))
+            .controlTarget()
         }
-        .buttonStyle(PressStyle())
+        .buttonStyle(.plain)
         .accessibilityLabel("Sleep timer")
         .accessibilityValue(sleepValue)
     }
@@ -182,29 +268,63 @@ private struct PlayerPage: View {
     }
     private var radio: some View {
         Button { app.startRadio(from: song) } label: {
-            pill("dot.radiowaves.left.and.right", on: app.isBuildingRadio) { Text(app.isBuildingRadio ? "Building…" : "Song Radio") }
+            Label(app.isBuildingRadio ? "Building…" : "Song Radio", systemImage: "dot.radiowaves.left.and.right")
+                .font(.subheadline.weight(.medium)).lineLimit(1)
+                .foregroundStyle(app.isBuildingRadio ? AnyShapeStyle(.accent) : AnyShapeStyle(.primary))
+                .padding(.horizontal, Space.m).frame(maxWidth: .infinity, minHeight: 48)
+                .background(Color(uiColor: .tertiarySystemFill), in: .rect(cornerRadius: 14))
         }
         .buttonStyle(PressStyle())
         .disabled(app.isBuildingRadio)
         .accessibilityHint("Replaces what’s next with similar songs")
     }
-    private func pill<T: View>(_ symbol: String, on: Bool, @ViewBuilder text: () -> T) -> some View {
-        HStack(spacing: Space.s) { Image(systemName: symbol); text() }
-            .font(.subheadline.weight(.medium)).foregroundStyle(on ? AnyShapeStyle(.accent) : AnyShapeStyle(.primary)).lineLimit(1)
-            .padding(.horizontal, Space.m).frame(maxWidth: .infinity, minHeight: 48)
-            .background(Color(uiColor: .tertiarySystemFill), in: .rect(cornerRadius: 14))
+}
+
+/// The large cover. It settles back a little while the music is paused.
+private struct CoverArt: View {
+    let song: Song
+    let size: CGFloat
+    @Environment(WebPlayer.self) private var player
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        SquareArt(song: song, size: size)
+            .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
+            .scaleEffect(player.isPlaying || reduceMotion ? 1 : 0.88)
+            .animation(reduceMotion ? nil : .spring(duration: 0.4), value: player.isPlaying)
+            .frame(maxWidth: .infinity)
     }
+}
+
+/// Apple's own button for choosing AirPlay speakers and headphones.
+private struct RoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.backgroundColor = .clear
+        picker.tintColor = .secondaryLabel
+        picker.activeTintColor = UIColor(Color.accent)
+        picker.prioritizesVideoDevices = false
+        return picker
+    }
+    func updateUIView(_ view: AVRoutePickerView, context: Context) {}
 }
 
 /// Appears only when the user has to do something, or when a song won’t play.
 private struct PlayerNotice: View {
     let song: Song
+    @Environment(AppModel.self) private var app
     @Environment(WebPlayer.self) private var player
     var body: some View {
-        if case .failed(let why) = player.status {
+        if app.finding == song.id {
+            HStack(spacing: Space.s) {
+                ProgressView().controlSize(.small)
+                Text("Finding it on YouTube…").font(.subheadline).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+            .accessibilityElement(children: .combine)
+        } else if case .failed(let why) = player.status {
             Notice(text: why, symbol: "exclamationmark.triangle.fill") {
                 HStack(spacing: Space.m) {
-                    Button("Try Again") { player.play() }
+                    Button("Try Again") { app.togglePlay() }
                     Link("Open in YouTube", destination: song.watchURL)
                 }
                 .buttonStyle(.bordered).font(.subheadline)
@@ -238,12 +358,8 @@ private struct Transport: View {
     var body: some View {
         let mode = app.queue.repeatMode
         HStack(spacing: 0) {
-            Button { app.queue.repeatMode = mode == .off ? .all : mode == .all ? .one : .off } label: {
-                Image(systemName: mode == .one ? "repeat.1" : "repeat").font(.title3)
-                    .foregroundStyle(mode == .off ? AnyShapeStyle(.secondary) : AnyShapeStyle(.accent)).controlTarget()
-            }
-            .accessibilityLabel("Repeat").accessibilityValue(mode == .off ? "Off" : mode == .all ? "All" : "One song")
-            .sensoryFeedback(.selection, trigger: mode)
+            IconButton(title: "Shuffle what’s next", symbol: "shuffle") { app.shuffleQueue(); app.say("Shuffled what’s next") }
+                .font(.title3).foregroundStyle(.secondary).disabled(app.queue.upNext.count < 2)
             Spacer(minLength: 0)
             IconButton(title: "Previous song", symbol: "backward.fill") { skips += 1; app.back() }
             Spacer(minLength: 0)
@@ -251,10 +367,14 @@ private struct Transport: View {
             Spacer(minLength: 0)
             IconButton(title: "Next song", symbol: "forward.fill") { skips += 1; app.skip() }
             Spacer(minLength: 0)
-            IconButton(title: "Shuffle what’s next", symbol: "shuffle") { app.shuffleQueue(); app.say("Shuffled what’s next") }
-                .font(.title3).foregroundStyle(.secondary).disabled(app.queue.upNext.count < 2)
+            Button { app.queue.repeatMode = mode == .off ? .all : mode == .all ? .one : .off } label: {
+                Image(systemName: mode == .one ? "repeat.1" : "repeat").font(.title3)
+                    .foregroundStyle(mode == .off ? AnyShapeStyle(.secondary) : AnyShapeStyle(.accent)).controlTarget()
+            }
+            .accessibilityLabel("Repeat").accessibilityValue(mode == .off ? "Off" : mode == .all ? "All" : "One song")
+            .sensoryFeedback(.selection, trigger: mode)
         }
-        .font(.title).buttonStyle(.plain)
+        .font(.system(size: 32)).buttonStyle(.plain)
         .sensoryFeedback(.impact(weight: .light), trigger: skips)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)   // five controls have to share one line
     }
@@ -264,17 +384,27 @@ private struct Transport: View {
 private struct Scrubber: View {
     @Environment(WebPlayer.self) private var player
     @State private var dragging: Double?
+    /// Where the song was when the finger went down.
+    @State private var origin: Double?
+    /// Turns false by itself when the page takes the touch away for scrolling, which `onEnded` never hears about.
+    @GestureState private var isHeld = false
 
     var body: some View {
         let known = player.duration > 0
         let length = max(player.duration, 1)
         let now = min(max(0, dragging ?? player.position), length)
         VStack(spacing: 0) {
-            Slider(value: Binding(get: { now }, set: { dragging = $0 }), in: 0...length) { editing in
-                if !editing, let to = dragging { player.seek(to: to); dragging = nil }
+            GeometryReader { area in
+                Capsule().fill(Color.primary.opacity(0.18))
+                    .overlay(alignment: .leading) { Rectangle().fill(Color.accent).frame(width: area.size.width * CGFloat(known ? now / length : 0)) }
+                    .clipShape(.capsule)
+                    .frame(height: dragging == nil ? 8 : 14)
+                    .frame(maxHeight: .infinity)
+                    .contentShape(.rect)
+                    .gesture(drag(across: area.size.width, now: now, length: length), including: known ? .all : .none)
             }
-            .tint(.accent)
-            .disabled(!known)
+            .frame(height: 36)
+            .animation(.easeOut(duration: 0.15), value: dragging == nil)
             HStack {
                 Text(known ? clock(now) : "–:––")
                 Spacer()
@@ -294,7 +424,24 @@ private struct Scrubber: View {
             @unknown default: break
             }
         }
-        .onChange(of: player.videoID) { dragging = nil }
+        .onChange(of: player.videoID) { dragging = nil; origin = nil }
+        .onChange(of: isHeld) { _, held in if !held { dragging = nil; origin = nil } }
+    }
+
+    /// Moves by as much as the finger does, so touching the bar never makes the song jump.
+    private func drag(across width: CGFloat, now: Double, length: Double) -> some Gesture {
+        DragGesture(minimumDistance: 4)
+            .updating($isHeld) { _, held, _ in held = true }
+            .onChanged { move in
+                let start = origin ?? now
+                origin = start
+                dragging = min(max(0, start + Double(move.translation.width / max(width, 1)) * length), length)
+            }
+            .onEnded { _ in
+                if let to = dragging { player.seek(to: to) }
+                dragging = nil
+                origin = nil
+            }
     }
 
     private func spoken(_ seconds: Double) -> String {
@@ -390,7 +537,7 @@ struct QueuePage: View {
             Divider()
             List {
                 if let now = app.queue.current, let song = library.song(now.songID) {
-                    Section("Now") { SongRow(song: song) { app.togglePlay() } }
+                    Section("Now") { SongRow(song: song) { app.togglePlay() } }.listRowBackground(Color.clear)
                 }
                 Section("Up Next") {
                     ForEach(next) { row($0) }
@@ -401,8 +548,10 @@ struct QueuePage: View {
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
+                .listRowBackground(Color.clear)
             }
             .listStyle(.plain)
+            .scrollContentBackground(.hidden)
             .environment(\.editMode, $editing)
         }
         .onChange(of: next.isEmpty) { _, empty in if empty { editing = .inactive } }
@@ -439,7 +588,7 @@ struct QueuePage: View {
         return library.data.sections.first { $0.id == id }?.name
     }
 
-    /// Saves straight away, because a naming alert would open over the video. Playlists can be renamed later.
+    /// Saves straight away, without asking for a name. Playlists can be renamed later.
     private func saveAsPlaylist() {
         var seen = Set<String>()
         let title = "Queue, \(Date().formatted(date: .abbreviated, time: .omitted))"

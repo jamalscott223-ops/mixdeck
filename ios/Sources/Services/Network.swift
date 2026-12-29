@@ -53,6 +53,14 @@ enum Net {
         return r
     }
 
+    /// For public web pages. The name must not say "iOS": YouTube then answers with its mobile page, which is written differently.
+    static func page(_ url: URL) -> URLRequest {
+        var r = URLRequest(url: url)
+        r.setValue("Mixdeck/1.0", forHTTPHeaderField: "User-Agent")
+        r.setValue("en-US,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        return r
+    }
+
     static func url(_ base: String, _ query: [String: String] = [:]) -> URL {
         var c = URLComponents(string: base)!
         if !query.isEmpty { c.queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) } }
@@ -96,7 +104,7 @@ enum AppError: LocalizedError, Equatable {
         case .editorialPlaylist: "Spotify doesn’t share this one"
         case .notFound: "Playlist not found"
         case .emptyPlaylist: "This playlist is empty"
-        case .unsupported(let s): "\(s.name) links can’t be read"
+        case .unsupported(let s): s == .notAPlaylist ? "That isn’t a playlist link" : "\(s.name) links can’t be read"
         case .invalidLink: "That link isn’t recognised"
         case .message: "Something went wrong"
         }
@@ -116,7 +124,7 @@ enum AppError: LocalizedError, Equatable {
         case .notFound(let service): "It may have been deleted or made private in \(service)."
         case .emptyPlaylist: "There are no songs to import."
         case .unsupported(let s): "\(s.reason) \(s.alternative)"
-        case .invalidLink: "Paste a playlist link from YouTube or Spotify."
+        case .invalidLink: "Paste a link from YouTube, Spotify, Apple Music, SoundCloud, Musi, Deezer or TIDAL."
         case .message(let text): text
         }
     }
@@ -157,7 +165,7 @@ enum SearchBudget {
 
 /// Small wrapper so keys and tokens live in the iPhone's Keychain, never in files or backups.
 enum Keychain {
-    enum Item: String { case youtubeKey, spotifyClientID, spotifyTokens, listenBrainzToken }
+    enum Item: String { case youtubeKey, spotifyClientID, spotifyTokens }
 
     static func get(_ item: Item) -> String? {
         var q = query(item)

@@ -330,10 +330,117 @@ final class ImportTests: XCTestCase {
         XCTAssertEqual(web.count("/search"), 0)
     }
 
+    // MARK: Lists from other services
+
+    func testSpotifyPageIsRead() async throws {
+        let page = #"<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"state":{"data":{"entity":{"name":"Mix","trackList":[{"title":"A","subtitle":"X,\u00a0Y","duration":61000,"entityType":"track"},{"title":"Talk","entityType":"episode"}]}}}}}}</script>"#
+        let list = try await SharePages(send: FakeWeb { _ in (200, page) }.send).playlist(.spotify(.playlist, "x"))
+        XCTAssertEqual(list.name, "Mix")
+        XCTAssertEqual(list.tracks.map(\.title), ["A"])
+        XCTAssertEqual(list.tracks.first?.artist, "X, Y")
+        XCTAssertEqual(list.tracks.first?.duration, 61)
+        XCTAssertEqual(list.unavailable, 1)
+    }
+
+    @MainActor
+    func testLongSpotifyListReplacesTheFirstHundred() async throws {
+        let page = #"<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"state":{"data":{"entity":{"name":"Mix","trackList":[{"title":"A","subtitle":"X"}]}}}}}}</script>"#
+        let web = FakeWeb { _ in (200, page) }
+        var s = ImportService(youtube: YouTubeAPI(key: { nil }, send: web.send), send: web.send)
+        s.readSpotify = { _, _ in LongList(tracks: (0..<1500).map { ImportedTrack(title: "T\($0)", artist: "X") }, total: 1501) }
+        let whole = try await s.fetch(.spotifyPlaylist("x"), spotify: Spotify())
+        XCTAssertEqual(whole.tracks.count, 1500)
+        XCTAssertEqual(whole.unavailable, 1)
+        s.readSpotify = { _, _ in throw AppError.offline }
+        let short = try await s.fetch(.spotifyPlaylist("x"), spotify: Spotify())
+        XCTAssertEqual(short.tracks.map(\.title), ["A"], "The first songs are better than none")
+    }
+
+    /// A Musi list as its site sends it: JSON inside a JSON string.
+    private func musi(_ count: Int) throws -> String {
+        let videos = (0..<count).map { ["video_id": String(format: "vid%08d", $0), "video_name": "Song \($0)", "video_creator": "Artist \($0 % 300)", "video_duration": 200] as [String: Any] }
+        let inner = String(decoding: try JSONSerialization.data(withJSONObject: ["data": videos]), as: UTF8.self)
+        return String(decoding: try JSONSerialization.data(withJSONObject: ["success": ["data": inner, "title": "Big"]]), as: UTF8.self)
+    }
+
+    /// Two thousand Musi videos and a thousand Spotify songs without videos, all the way from the link to a mixed Auto DJ set.
+    @MainActor
+    func testHugeListsFromTwoServicesMixInAutoDJ() async throws {
+        let app = makeApp(songs: 0), body = try musi(2000)
+        let web = FakeWeb { _ in (200, body) }
+        app.importer = ImportService(youtube: YouTubeAPI(key: { "test" }, send: web.send), send: web.send)
+        let list = try await app.importer.fetch(.page(.musi("abc")), spotify: app.spotify)
+        XCTAssertEqual(list.tracks.count, 2000)
+        let spotify = ImportedPlaylist(name: "S", source: "Spotify", tracks: (0..<1000).map { ImportedTrack(title: "Other \($0)", artist: "Band \($0 % 200)", duration: 180) })
+
+        let start = Date()
+        let first = app.library.finish(ImportService.job(from: list, url: nil))
+        let second = app.library.finish(ImportService.job(from: spotify, url: nil))
+        XCTAssertEqual(app.library.playlist(first)?.songIDs.count, 2000)
+        XCTAssertEqual(app.library.playlist(second)?.songIDs.count, 1000)
+        XCTAssertEqual(app.library.librarySongs.filter { $0.videoID == nil }.count, 1000)
+        app.setDJ(true)
+        let planned = app.plan.flatMap(\.items).compactMap { app.library.song($0.songID) }
+        XCTAssertTrue(planned.contains(where: \.isFromElsewhere) && planned.contains { !$0.isFromElsewhere }, "A set mixes both services")
+        app.startSet()
+        app.shuffleQueue()
+        app.play(app.library.playlist(first)?.songIDs ?? [], shuffled: true)
+        for _ in 0..<20 { app.skip() }
+        XCTAssertEqual(app.queue.items.count, 2000)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 20, "Thousands of songs should not feel slow")
+    }
+
+    @MainActor
+    func testVideoIsFoundWhenTheSongPlays() async throws {
+        let app = makeApp(songs: 0)
+        app.importer = service(title: "The Weeknd - Blinding Lights (Official Audio)", channel: "TheWeekndVEVO").0
+        let id = app.library.songs(from: [track])[0].id
+        XCTAssertTrue(app.library.data.library.isEmpty, "Playing something doesn’t add it to the library")
+        app.play([id])
+        XCTAssertEqual(app.finding, id)
+        for _ in 0..<200 where app.finding != nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertNil(app.finding)
+        XCTAssertEqual(app.library.song(id)?.videoID, "abcdefghijk")
+        XCTAssertEqual(app.player.videoID, "abcdefghijk")
+    }
+
+    @MainActor
+    func testSongThatIsNotOnYouTubeIsSkipped() async throws {
+        let app = makeApp(songs: 1)
+        app.importer = service(title: "Cooking pasta", channel: "Kitchen", seconds: 900).0
+        let id = app.library.songs(from: [track])[0].id
+        app.play([id, "s0"])
+        for _ in 0..<200 where app.finding != nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(app.currentSong?.id, "s0")
+    }
+
+    func testSameSongFromTwoPlacesIsOneSong() {
+        XCTAssertEqual(Song.elsewhereID(title: "Halo", artist: "Beyoncé"), Song.elsewhereID(title: "halo", artist: "BEYONCÉ"))
+        XCTAssertNotEqual(Song.elsewhereID(title: "Halo", artist: "Beyoncé"), Song.elsewhereID(title: "Halo", artist: "Depeche Mode"))
+    }
+
+    func testSongRadioUsesNoAccount() async throws {
+        let web = FakeWeb { url in
+            url.path.hasSuffix("/radio")
+                ? (200, #"{"data":[{"title":"Blinding Lights","duration":200,"artist":{"name":"The Weeknd"}},{"title":"Near","duration":180,"artist":{"name":"Someone"},"album":{"cover_medium":"https://a.b/c.jpg"}}]}"#)
+                : (200, #"{"data":[{"id":1,"name":"Weeknd Tribute"},{"id":2,"name":"The Weeknd"}]}"#)
+        }
+        let tracks = try await SongRadio(send: web.send).tracks(like: Song(id: "x", title: "Blinding Lights", artist: "The Weeknd"))
+        XCTAssertEqual(tracks.map(\.title), ["Near"])
+        XCTAssertEqual(tracks.first?.art?.absoluteString, "https://a.b/c.jpg")
+        XCTAssertEqual(web.count("/artist/2/radio"), 1)
+    }
+
+    func testSpreadsheetExportIsRead() {
+        let list = TextList.parse("Track URI,Track Name,Artist Name(s),Duration (ms)\nx,\"Hello, World\",\"A,B\",61000\ny,Two,C,2000")
+        XCTAssertEqual(list.map(\.title), ["Hello, World", "Two"])
+        XCTAssertEqual(list.map(\.duration), [61, 2])
+    }
+
     @MainActor
     func testUnsupportedLinkExplainsItself() async {
-        do { _ = try await ImportService().fetch(.unsupported(.musi), spotify: Spotify()); XCTFail("Expected an error") }
-        catch { XCTAssertEqual(error as? AppError, .unsupported(.musi)) }
+        do { _ = try await ImportService().fetch(.unsupported(.demus), spotify: Spotify()); XCTFail("Expected an error") }
+        catch { XCTAssertEqual(error as? AppError, .unsupported(.demus)) }
     }
 
     @MainActor

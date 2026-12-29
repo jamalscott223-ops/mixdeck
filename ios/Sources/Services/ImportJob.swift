@@ -52,6 +52,8 @@ struct ImportJob: Codable, Identifiable, Hashable {
     func count(_ state: ImportRow.State) -> Int { rows.reduce(0) { $0 + ($1.state == state ? 1 : 0) } }
     var isMatchingDone: Bool { !rows.contains { $0.state == .waiting } }
     var playable: [ImportRow] { rows.filter { $0.chosen != nil && $0.state != .skipped } }
+    /// Everything that can join a playlist now: songs with a video, and songs whose video is found when they play.
+    var ready: [ImportRow] { rows.filter { $0.state == .waiting || ($0.chosen != nil && $0.state != .skipped) } }
 
     /// YouTube asks apps not to keep its details for more than 30 days without checking them again. This forgets old ones
     /// and sets their songs back to waiting. No import or song is dropped: chosen videos are kept by ID, which costs no
@@ -126,6 +128,7 @@ enum MatchRunner {
 struct ImportService {
     var youtube = YouTubeAPI(memory: SearchMemory.shared)
     var send: HTTPSend = Net.live
+    var readSpotify: @MainActor (String, ImportProgress) async throws -> LongList = { try await SpotifyReader.tracks(in: $0, progress: $1) }
     var readPlaylist: @MainActor (String) async throws -> [String] = { try await PlaylistReader.videoIDs(in: $0) }
 
     @MainActor
@@ -135,7 +138,18 @@ struct ImportService {
         case .youtubeVideo(let id):
             let v = try await youtube.title(of: id)
             return ImportedPlaylist(name: v.title, source: "YouTube", tracks: [Self.track(v)])
-        case .spotifyPlaylist(let id): return try await spotify.playlist(id, progress: progress)
+        case .spotifyPlaylist(let id):
+            // The small page answers at once but stops at 100 songs and has no covers. The full page has every song.
+            var list = try await SharePages(send: send).playlist(.spotify(.playlist, id), progress: progress)
+            if let whole = try? await readSpotify(id, progress), whole.tracks.count >= list.tracks.count {
+                list.tracks = whole.tracks
+                list.unavailable = max(0, whole.total - whole.tracks.count)
+            } else if spotify.isSignedIn, let whole = try? await spotify.playlist(id, progress: progress) {
+                list = whole
+            }
+            try Task.checkCancellation()
+            return list
+        case .page(let page): return try await SharePages(send: send).playlist(page, progress: progress)
         case .unsupported(let service): throw AppError.unsupported(service)
         case .shortLink(let url):
             // iPhones refuse plain http, and the service redirects to https anyway.
@@ -158,6 +172,11 @@ struct ImportService {
         if youtube.key() != nil, !id.hasPrefix("RD") {
             do { return try await youtube.playlist(id, progress: progress) }
             catch AppError.searchLimit {} catch AppError.badYouTubeKey(_) {}   // fall back to the player
+        }
+        if !id.hasPrefix("RD") {
+            // The page has no limit and names every song. The player below lists 200 at most.
+            do { if let whole = try await SharePages(send: send).youTubePlaylist(id, progress: progress) { return whole } }
+            catch AppError.privatePlaylist(_) {} catch AppError.notFound(_) {}   // the player explains these better
         }
         let ids = try await readPlaylist(id)
         // Titles come one by one, a few at a time.

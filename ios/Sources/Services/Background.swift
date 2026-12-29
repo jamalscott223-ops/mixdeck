@@ -1,0 +1,89 @@
+import AVFoundation
+import MediaPlayer
+import UIKit
+
+/// Keeps Mixdeck awake while music plays with the phone locked or another app open. iOS suspends an app that makes no
+/// sound, which would stop the queue between two songs, so a silent loop runs until the music stops.
+@MainActor
+final class KeepAwake {
+    private var silence: AVAudioPlayer?
+
+    /// Playback that carries on with the ring switch off. Mixing keeps this session from interrupting the web player's own.
+    static func prepare() {
+        try? AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
+    }
+
+    func start() {
+        guard silence == nil else { return }
+        Self.prepare()
+        try? AVAudioSession.sharedInstance().setActive(true)
+        silence = try? AVAudioPlayer(data: Self.second)
+        silence?.numberOfLoops = -1
+        silence?.play()
+    }
+    func stop() { silence?.stop(); silence = nil }
+
+    /// One second of silence as a WAV file: 8,000 samples of 16 bits, one channel.
+    private static let second: Data = {
+        func bytes<T: FixedWidthInteger>(_ n: T) -> Data { withUnsafeBytes(of: n.littleEndian) { Data($0) } }
+        let size: UInt32 = 16_000
+        var d = Data("RIFF".utf8) + bytes(36 + size) + Data("WAVEfmt ".utf8)
+        d += bytes(UInt32(16)) + bytes(UInt16(1)) + bytes(UInt16(1)) + bytes(UInt32(8_000)) + bytes(size) + bytes(UInt16(2)) + bytes(UInt16(16))
+        d += Data("data".utf8) + bytes(size) + Data(count: Int(size))
+        return d
+    }()
+}
+
+/// The song and buttons on the lock screen and in Control Center.
+@MainActor
+final class LockScreen {
+    private var artwork: (url: URL, image: MPMediaItemArtwork)?
+    private var loading: Task<Void, Never>?
+
+    func connect(play: @escaping @MainActor () -> Void, pause: @escaping @MainActor () -> Void, next: @escaping @MainActor () -> Void,
+                 back: @escaping @MainActor () -> Void, seek: @escaping @MainActor (Double) -> Void) {
+        let center = MPRemoteCommandCenter.shared()
+        func add(_ command: MPRemoteCommand, _ action: @escaping @MainActor () -> Void) {
+            command.addTarget { _ in
+                Task { @MainActor in action() }
+                return .success
+            }
+        }
+        add(center.playCommand, play)
+        add(center.pauseCommand, pause)
+        add(center.nextTrackCommand, next)
+        add(center.previousTrackCommand, back)
+        center.changePlaybackPositionCommand.addTarget { event in
+            guard let to = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime else { return .commandFailed }
+            Task { @MainActor in seek(to) }
+            return .success
+        }
+    }
+
+    func show(_ song: Song?, position: Double, duration: Double, isPlaying: Bool) {
+        guard let song else {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: song.title, MPMediaItemPropertyArtist: song.artist,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: position, MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+        ]
+        if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
+        if let artwork, artwork.url == song.thumbnail { info[MPMediaItemPropertyArtwork] = artwork.image } else { load(song.thumbnail) }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func load(_ url: URL?) {
+        loading?.cancel()
+        guard let url else { return }
+        loading = Task { [weak self] in
+            guard let (data, _) = try? await URLSession.shared.data(from: url), let image = UIImage(data: data), !Task.isCancelled, let self else { return }
+            let art = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            self.artwork = (url: url, image: art)
+            var info = MPNowPlayingInfoCenter.default().nowPlayingInfo
+            info?[MPMediaItemPropertyArtwork] = art
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        }
+    }
+}

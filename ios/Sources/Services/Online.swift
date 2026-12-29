@@ -55,16 +55,6 @@ actor MusicBrainz {
         return r.artists.first { ($0.score ?? 0) >= 90 }
     }
 
-    func recording(_ id: String) async throws -> ImportedTrack {
-        struct Reply: Decodable {
-            struct Credit: Decodable { let name: String }
-            let title: String; let length: Double?; let credit: [Credit]?
-            enum CodingKeys: String, CodingKey { case title, length, credit = "artist-credit" }
-        }
-        let r: Reply = try await get(Net.url("https://musicbrainz.org/ws/2/recording/\(id)", ["inc": "artist-credits", "fmt": "json"]))
-        return ImportedTrack(title: r.title, artist: (r.credit ?? []).map(\.name).joined(separator: ", "), duration: r.length.map { $0 / 1000 })
-    }
-
     /// The most used tag that says something about energy, else the most used one.
     static func genre(from tags: [Artist.Tag]?) -> String? {
         let sorted = (tags ?? []).filter { $0.count > 0 }.sorted { $0.count > $1.count }
@@ -81,51 +71,36 @@ actor MusicBrainz {
     }
 }
 
-/// Songs by similar artists from ListenBrainz, using the user's own free token.
+/// Similar songs from Deezer's public artist radio, which needs no account.
 struct SongRadio {
-    var token: () -> String? = { Keychain.get(.listenBrainzToken) }
     var send: HTTPSend = Net.live
-    var musicBrainz = MusicBrainz.shared
-    private struct Pick: Decodable { let recording_mbid: String; let similar_artist_name: String? }
-    private struct Info: Decodable {
-        struct Recording: Decodable { let name: String?; let length: Double? }
-        struct Artist: Decodable { let name: String? }
-        let recording: Recording?; let artist: Artist?
+
+    func tracks(like song: Song) async throws -> [ImportedTrack] {
+        let name = MusicBrainz.mainArtist(song.artist)
+        struct Artists: Decodable { struct Artist: Decodable { let id: Int; let name: String }; let data: [Artist] }
+        struct Songs: Decodable {
+            struct Track: Decodable {
+                struct Artist: Decodable { let name: String }
+                struct Album: Decodable { let cover_medium: String? }
+                let title: String; let duration: Double?; let artist: Artist; let album: Album?
+            }
+            let data: [Track]
+        }
+        let artists: Artists = try await get(Net.url("https://api.deezer.com/search/artist", ["q": name, "limit": "5"]))
+        guard !name.isEmpty, let artist = artists.data.first(where: { Matcher.words($0.name) == Matcher.words(name) }) ?? artists.data.first else {
+            throw AppError.message("Couldn’t find “\(song.artist)” to build a radio from.")
+        }
+        let songs: Songs = try await get(Net.url("https://api.deezer.com/artist/\(artist.id)/radio", ["limit": "25"]))
+        let tracks = songs.data.filter { Matcher.words($0.title) != Matcher.words(song.title) }.map { t in
+            ImportedTrack(title: t.title, artist: t.artist.name, duration: t.duration, art: t.album?.cover_medium.flatMap { URL(string: $0) })
+        }
+        guard !tracks.isEmpty else { throw AppError.message("No similar songs for \(name) yet.") }
+        return tracks
     }
 
     private func get<T: Decodable>(_ url: URL) async throws -> T {
-        guard let token = token(), !token.isEmpty else { throw AppError.message("Add your ListenBrainz token in Settings.") }
-        var r = Net.named(url)
-        r.setValue("Token \(token)", forHTTPHeaderField: "Authorization")
-        let (data, http) = try await Net.patient(r, with: send)
-        if http.statusCode == 401 { throw AppError.message("ListenBrainz didn’t accept the token. Check it in Settings.") }
-        if http.statusCode == 429 { throw AppError.message("ListenBrainz is limiting requests. Try again in a minute.") }
-        guard http.statusCode == 200, let v = try? JSONDecoder().decode(T.self, from: data) else { throw AppError.message("ListenBrainz isn’t answering right now.") }
-        return v
-    }
-
-    /// Up to `count` tracks, one artist at a time so nobody dominates.
-    func tracks(like song: Song, count: Int = 12) async throws -> [ImportedTrack] {
-        let name = MusicBrainz.mainArtist(song.artist)
-        guard !name.isEmpty, let artist = try await musicBrainz.artist(name) else {
-            throw AppError.message("Couldn’t find “\(song.artist)” to build a radio from.")
-        }
-        let byArtist: [String: [Pick]] = try await get(Net.url("https://api.listenbrainz.org/1/lb-radio/artist/\(artist.id)", [
-            "mode": "easy", "max_similar_artists": "\(count)", "max_recordings_per_artist": "3", "pop_begin": "40", "pop_end": "100"]))
-        var piles = byArtist.values.map { $0.shuffled() }.shuffled()
-        var picks: [Pick] = []
-        while picks.count < count, piles.contains(where: { !$0.isEmpty }) {
-            for i in piles.indices where !piles[i].isEmpty && picks.count < count { picks.append(piles[i].removeFirst()) }
-        }
-        guard !picks.isEmpty else { throw AppError.message("ListenBrainz has no similar songs for \(name) yet.") }
-        let ids = picks.map(\.recording_mbid).joined(separator: ",")
-        let info: [String: Info] = (try? await get(Net.url("https://api.listenbrainz.org/1/metadata/recording/", ["recording_mbids": ids, "inc": "artist"]))) ?? [:]
-        var out: [ImportedTrack] = []
-        for p in picks {
-            if let i = info[p.recording_mbid], let title = i.recording?.name {
-                out.append(ImportedTrack(title: title, artist: i.artist?.name ?? p.similar_artist_name ?? "", duration: i.recording?.length.map { $0 / 1000 }))
-            } else if let t = try? await musicBrainz.recording(p.recording_mbid) { out.append(t) }
-        }
-        return out
+        let (data, http) = try await Net.patient(Net.named(url), with: send)
+        guard http.statusCode == 200, let value = try? JSONDecoder().decode(T.self, from: data) else { throw AppError.message("Song radio isn’t answering right now.") }
+        return value
     }
 }

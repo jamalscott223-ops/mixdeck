@@ -8,15 +8,71 @@ struct HomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.xxl) {
                 notices
-                if library.data.library.isEmpty { welcome } else { shortcuts.padding(.horizontal, Space.margin) }
+                if library.data.library.isEmpty { welcome } else {
+                    VStack(spacing: Space.m) { shortcuts; quickPicks }.padding(.horizontal, Space.margin)
+                }
                 shelf("Recently Played", library.data.history, all: .history)
                 if !library.data.playlists.isEmpty { playlists }
+                topSongs
+                found("Popular Playlists", app.charts.playlists)
+                found("Top Albums", app.charts.albums)
                 shelf("Recently Added", library.data.library, all: .songs)
             }
             .padding(.top, Space.s).padding(.bottom, Space.xxl)
         }
         .navigationTitle("Home")
         .toolbar { Button("Settings", systemImage: "gearshape") { app.open(.settings) } }
+        .task { await app.loadCharts() }
+    }
+
+    /// Playlists one tap away, in two columns.
+    @ViewBuilder private var quickPicks: some View {
+        let liked = library.liked, lists = library.data.playlists.prefix(liked.isEmpty ? 4 : 3)
+        if !lists.isEmpty {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: Space.s)], spacing: Space.s) {
+                if !liked.isEmpty {
+                    QuickPick(title: "Liked", open: { app.open(.liked) }) {
+                        Image(systemName: "heart.fill").font(.title3).foregroundStyle(Color.white)
+                            .frame(width: 56, height: 56)
+                            .background(LinearGradient(colors: [.dj, .accent], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    }
+                }
+                ForEach(lists) { p in
+                    QuickPick(title: p.name, open: { app.open(.playlist(p.id)) }) { Cover(songs: library.songs(Array(p.songIDs.prefix(4))), width: 56) }
+                }
+            }
+        }
+    }
+
+    // MARK: Charts
+
+    @ViewBuilder private var topSongs: some View {
+        let tracks = app.charts.songs
+        if !tracks.isEmpty {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                ShelfTitle(title: "Top Songs")
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHGrid(rows: Array(repeating: GridItem(.fixed(64), spacing: 0), count: 4), spacing: Space.l) {
+                        ForEach(Array(tracks.enumerated()), id: \.offset) { i, t in
+                            ChartRow(place: i + 1, track: t) { app.play(library.songs(from: tracks).map(\.id), startingAt: i) }
+                        }
+                    }
+                    .padding(.horizontal, Space.margin)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func found(_ title: String, _ lists: [FoundList]) -> some View {
+        if !lists.isEmpty {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                ShelfTitle(title: title)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: Space.l) { ForEach(lists) { item in FoundCard(item: item) } }
+                        .padding(.horizontal, Space.margin)
+                }
+            }
+        }
     }
 
     @ViewBuilder private var notices: some View {
@@ -40,7 +96,7 @@ struct HomeView: View {
 
     private var shortcuts: some View {
         AdaptiveRow {
-            Tile(title: "Import Playlist", detail: "From a YouTube or Spotify link", symbol: "square.and.arrow.down", color: .accent) { app.openImport() }
+            Tile(title: "Import Playlist", detail: "Spotify, SoundCloud, Musi and more", symbol: "square.and.arrow.down", color: .accent) { app.openImport() }
             Tile(title: app.dj == .running ? "Auto DJ Is On" : "Auto DJ", detail: djDetail, symbol: "dial.medium", color: .dj) { app.tab = .dj }
         }
     }
@@ -133,13 +189,14 @@ private struct Tile: View {
 
 private struct ShelfTitle: View {
     let title: String
-    let all: () -> Void
+    var all: (() -> Void)?
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
             Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
             Spacer(minLength: Space.s)
-            Button(action: all) { Text("See All").controlTarget() }.font(.subheadline).accessibilityLabel("See all, \(title)")
+            if let all { Button(action: all) { Text("See All").controlTarget() }.font(.subheadline).accessibilityLabel("See all, \(title)") }
         }
+        .frame(minHeight: 44)
         .padding(.horizontal, Space.margin)
     }
 }
@@ -167,16 +224,76 @@ private struct Card<Art: View>: View {
     }
 }
 
+private struct QuickPick<Art: View>: View {
+    let title: String
+    let open: () -> Void
+    @ViewBuilder let art: Art
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: Space.m) {
+                art.frame(width: 56, height: 56)
+                Text(title).font(.subheadline.weight(.semibold)).lineLimit(2).multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+            }
+            .background(Color(uiColor: .tertiarySystemFill))
+            .clipShape(.rect(cornerRadius: 10))
+            .contentShape(.rect)
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityLabel(title)
+    }
+}
+
+private struct ChartRow: View {
+    let place: Int
+    let track: ImportedTrack
+    let play: () -> Void
+    var body: some View {
+        Button(action: play) {
+            HStack(spacing: Space.m) {
+                SquareArt(url: track.art, size: 52)
+                Text(place, format: .number).font(.headline).monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 24)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(track.title).lineLimit(1)
+                    Text(track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(width: 300, height: 64)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)   // the rows have a fixed height
+            .contentShape(.rect)
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityLabel("Number \(place), \(track.title), \(track.artist)")
+        .accessibilityHint("Plays this song, then the rest of the chart")
+    }
+}
+
+private struct FoundCard: View {
+    let item: FoundList
+    @Environment(AppModel.self) private var app
+    @ScaledMetric(relativeTo: .subheadline) private var scaled: CGFloat = 152
+
+    var body: some View {
+        let width = min(scaled, 240)
+        Button { app.open(.found(item)) } label: {
+            Card(title: item.title, detail: item.detail, width: width) { SquareArt(url: item.artwork, size: width, symbol: "music.note.list") }
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityLabel("\(item.title), \(item.detail)")
+    }
+}
+
 private struct SongCard: View {
     let song: Song
     let play: () -> Void
     @Environment(Panels.self) private var panels
-    @ScaledMetric(relativeTo: .subheadline) private var scaled: CGFloat = 176
+    @ScaledMetric(relativeTo: .subheadline) private var scaled: CGFloat = 152
 
     var body: some View {
-        let width = min(scaled, 260)
+        let width = min(scaled, 240)
         Button(action: play) {
-            Card(title: song.title, detail: song.artist, trailing: 32, width: width) { Artwork(url: song.thumbnail, width: width) }
+            Card(title: song.title, detail: song.artist, trailing: 32, width: width) { SquareArt(song: song, size: width) }
         }
         .buttonStyle(PressStyle())
         .accessibilityLabel("\(song.title), \(song.artist)")
@@ -184,7 +301,7 @@ private struct SongCard: View {
         .overlay(alignment: .topTrailing) {
             IconButton(title: "More for \(song.title)", symbol: "ellipsis") { panels.show(.song(song, playlist: nil)) }
                 .foregroundStyle(.secondary)
-                .padding(.top, width * 9 / 16)
+                .padding(.top, width)
                 .offset(x: Space.s)
         }
     }
@@ -194,10 +311,10 @@ private struct PlaylistCard: View {
     let playlist: Playlist
     @Environment(AppModel.self) private var app
     @Environment(Library.self) private var library
-    @ScaledMetric(relativeTo: .subheadline) private var scaled: CGFloat = 176
+    @ScaledMetric(relativeTo: .subheadline) private var scaled: CGFloat = 152
 
     var body: some View {
-        let width = min(scaled, 260)
+        let width = min(scaled, 240)
         Button { app.open(.playlist(playlist.id)) } label: {
             Card(title: playlist.name, detail: countOfSongs(playlist.songIDs.count), width: width) {
                 Cover(songs: library.songs(Array(playlist.songIDs.prefix(4))), width: width)
@@ -214,7 +331,7 @@ struct ImportCard: View {
         VStack(alignment: .leading, spacing: Space.l) {
             VStack(alignment: .leading, spacing: Space.xs) {
                 Text("Bring your playlists").font(.title2.bold())
-                Text("Paste a YouTube or Spotify link and review the matches.").font(.subheadline).foregroundStyle(.secondary)
+                Text("Paste a link from Spotify, Apple Music, SoundCloud, Musi or YouTube.").font(.subheadline).foregroundStyle(.secondary)
             }
             Button { app.openImport() } label: { Label("Import Playlist", systemImage: "square.and.arrow.down") }.buttonStyle(BigButtonStyle())
         }
@@ -225,91 +342,126 @@ struct ImportCard: View {
 
 // MARK: - Search
 
+/// What the results list shows. Songs play at once; the others open as a page of songs.
+private enum SearchScope: String, CaseIterable, Identifiable {
+    case songs = "Songs", artists = "Artists", albums = "Albums", playlists = "Playlists"
+    var id: Self { self }
+}
+
 struct SearchView: View {
     @Environment(AppModel.self) private var app
     @Environment(Library.self) private var library
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var text = ""
-    @State private var results: [VideoCandidate] = []
-    @State private var searched = ""
-    @State private var isLoading = false
+    @State private var scope = SearchScope.songs
+    /// The words whose results are on screen. While the user types something else, suggestions show instead.
+    @State private var asked = ""
+    @State private var songs: [VideoCandidate] = []
+    @State private var artists: [FoundList] = []
+    @State private var albums: [FoundList] = []
+    @State private var playlists: [FoundList] = []
+    @State private var soundCloud: [FoundList] = []
+    @State private var loaded: Set<SearchScope> = []
     @State private var problem: AppError?
     @State private var task: Task<Void, Never>?
+    @State private var suggestions: [String] = []
     /// Songs in the library that match, kept as IDs so a like or a new title shows straight away.
     @State private var local: [String] = []
+
+    private var showsResults: Bool { !text.isEmpty && asked == text }
 
     var body: some View {
         List {
             if text.isEmpty {
                 recents
-            } else {
-                let found = library.songs(local)
-                if !found.isEmpty { Section("In Your Library") { ForEach(found) { s in SongRow(song: s) { app.play(s) } } } }
+                browse
+            } else if showsResults {
+                if scope == .songs { inLibrary }
                 online
+            } else {
+                typing
+                inLibrary
             }
         }
         .listStyle(.plain)
         .scrollDismissesKeyboard(.immediately)
         .navigationTitle("Search")
-        .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "Songs, artists or a YouTube link")
-        .onSubmit(of: .search, search)
-        .onChange(of: text) { _, new in
-            if problem != nil { problem = nil }
-            if new.isEmpty { task?.cancel(); isLoading = false }
+        .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "Songs, artists, albums or a link")
+        .onSubmit(of: .search) { search(in: scope) }
+        .safeAreaInset(edge: .top, spacing: 0) { if showsResults { scopes } }
+        .onChange(of: text) { _, _ in
+            guard !showsResults else { return }
+            task?.cancel()
+            problem = nil
         }
         .task(id: text) { await findLocal() }
+        .task(id: text) { await suggest() }
         .autocorrectionDisabled()
     }
 
-    @ViewBuilder private var online: some View {
-        if isLoading {
-            Section("YouTube") {
-                HStack(spacing: Space.m) { ProgressView(); Text("Searching YouTube").foregroundStyle(.secondary) }
-                    .frame(minHeight: 44).accessibilityElement(children: .combine)
-                ForEach(0..<5, id: \.self) { _ in LoadingRow() }
-            }
-        } else if let problem {
-            ProblemView(error: problem) { search() }.listRowSeparator(.hidden)
-            onYouTube("Search on YouTube Instead")
-        } else if searched == text, results.isEmpty {
-            ContentUnavailableView.search(text: text).listRowSeparator(.hidden)
-            onYouTube("Search on YouTube Instead")
-        } else if searched == text {
-            Section("YouTube") {
-                ForEach(results) { v in SongRow(song: song(for: v)) { library.remember(v); app.play([v.id]) } }
-                onYouTube("See More on YouTube")
-            }
-        } else {
-            Button(action: search) { Label("Search YouTube for “\(text)”", systemImage: "magnifyingglass").frame(minHeight: 44) }
-        }
+    // MARK: Before searching
+
+    private struct Mood: Identifiable {
+        let name: String, words: String, symbol: String, hue: Double
+        var id: String { name }
+        static let all = [
+            Mood(name: "Hip-Hop", words: "hip hop hits", symbol: "music.mic", hue: 0.04),
+            Mood(name: "R&B", words: "r&b hits", symbol: "heart.fill", hue: 0.93),
+            Mood(name: "Pop", words: "pop hits", symbol: "star.fill", hue: 0.86),
+            Mood(name: "Electronic", words: "electronic music", symbol: "waveform", hue: 0.54),
+            Mood(name: "Rock", words: "rock hits", symbol: "guitars.fill", hue: 0.0),
+            Mood(name: "Latin", words: "latin hits", symbol: "sun.max.fill", hue: 0.09),
+            Mood(name: "Afrobeats", words: "afrobeats hits", symbol: "globe.europe.africa.fill", hue: 0.38),
+            Mood(name: "Phonk", words: "phonk", symbol: "car.fill", hue: 0.76),
+            Mood(name: "Chill", words: "chill music", symbol: "moon.stars.fill", hue: 0.62),
+            Mood(name: "Workout", words: "workout music", symbol: "figure.run", hue: 0.33),
+        ]
     }
 
-    private func onYouTube(_ title: String) -> some View {
-        Button { app.open(.youtube(text)) } label: { Label(title, systemImage: "play.rectangle").frame(minHeight: 44) }
+    @ScaledMetric(relativeTo: .headline) private var tileWidth: CGFloat = 150
+
+    private var browse: some View {
+        VStack(alignment: .leading, spacing: Space.m) {
+            Text("Browse").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: min(tileWidth, 320)), spacing: Space.m)], spacing: Space.m) {
+                ForEach(Mood.all) { mood in
+                    Button { search(mood.words, in: .playlists) } label: { tile(mood) }
+                        .buttonStyle(PressStyle())
+                        .accessibilityLabel("\(mood.name) playlists")
+                }
+            }
+        }
+        .padding(.vertical, Space.s)
+        .listRowInsets(EdgeInsets(top: Space.s, leading: Space.margin, bottom: Space.l, trailing: Space.margin))
+        .listRowSeparator(.hidden)
+    }
+
+    private func tile(_ mood: Mood) -> some View {
+        let top = Color(hue: mood.hue, saturation: 0.68, brightness: 0.62), bottom = Color(hue: mood.hue, saturation: 0.8, brightness: 0.38)
+        return Text(mood.name)
+            .font(.headline).foregroundStyle(Color.white)
+            .padding(Space.m)
+            .frame(maxWidth: .infinity, minHeight: 92, alignment: .topLeading)
+            .background(alignment: .bottomTrailing) {
+                Image(systemName: mood.symbol)
+                    .font(.system(size: 46, weight: .bold)).foregroundStyle(Color.white.opacity(0.22))
+                    .rotationEffect(.degrees(-14)).offset(x: 6, y: 8)
+            }
+            .background(LinearGradient(colors: [top, bottom], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .clipShape(.rect(cornerRadius: 14))
+            .contentShape(.rect)
     }
 
     @ViewBuilder private var recents: some View {
-        if library.data.recentSearches.isEmpty {
-            ContentUnavailableView {
-                Label("Find a song", systemImage: "magnifyingglass")
-            } description: {
-                Text("Type a song or artist, or paste a YouTube link.")
-            }
-            .listRowSeparator(.hidden)
-        } else {
+        if !library.data.recentSearches.isEmpty {
             Section {
-                ForEach(library.data.recentSearches, id: \.self) { r in
-                    Button { text = r; search() } label: {
-                        Label { Text(r).foregroundStyle(.primary) } icon: { Image(systemName: "clock").foregroundStyle(.secondary) }
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .onDelete { library.data.recentSearches.remove(atOffsets: $0) }
+                ForEach(library.data.recentSearches.prefix(5), id: \.self) { r in wordsRow(r, symbol: "clock") }
+                    .onDelete { library.data.recentSearches.remove(atOffsets: $0) }
             } header: {
                 HStack {
                     Text("Recent")
                     Spacer(minLength: 0)
-                    Button { withAnimation { library.data.recentSearches = [] } } label: { Text("Clear").controlTarget() }
+                    Button { withAnimation(reduceMotion ? nil : .default) { library.data.recentSearches = [] } } label: { Text("Clear").controlTarget() }
                         .accessibilityLabel("Clear recent searches")
                 }
                 .font(.subheadline.weight(.semibold)).textCase(nil)
@@ -317,10 +469,123 @@ struct SearchView: View {
         }
     }
 
+    // MARK: While typing
+
+    @ViewBuilder private var typing: some View {
+        let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if ImportLink.parse(typed) != nil {
+            Button { search(in: .songs) } label: { Label("Open This Link", systemImage: "link").frame(minHeight: 44) }
+        } else if !typed.isEmpty {
+            wordsRow(typed, symbol: "magnifyingglass").fontWeight(.semibold)
+            ForEach(suggestions.filter { $0.lowercased() != typed.lowercased() }, id: \.self) { s in
+                HStack(spacing: 0) {
+                    wordsRow(s, symbol: "magnifyingglass")
+                    // Lets the user add to a suggestion before searching.
+                    Button { text = s + " " } label: { Image(systemName: "arrow.up.left").foregroundStyle(.secondary).controlTarget() }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Put “\(s)” in the search field")
+                }
+            }
+        }
+    }
+
+    private func wordsRow(_ words: String, symbol: String) -> some View {
+        Button { search(words, in: scope) } label: {
+            Label { Text(words).foregroundStyle(.primary).lineLimit(2) } icon: { Image(systemName: symbol).foregroundStyle(.secondary) }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Searches for this")
+    }
+
+    @ViewBuilder private var inLibrary: some View {
+        let found = library.songs(local)
+        if !found.isEmpty { Section("In Your Library") { ForEach(found) { s in SongRow(song: s) { app.play(s) } } } }
+    }
+
+    // MARK: Results
+
+    private var scopes: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: Space.s) {
+                ForEach(SearchScope.allCases) { s in
+                    Button { search(in: s) } label: {
+                        Text(s.rawValue).font(.subheadline.weight(.semibold))
+                            .foregroundStyle(s == scope ? AnyShapeStyle(Color(uiColor: .systemBackground)) : AnyShapeStyle(.primary))
+                            .padding(.horizontal, Space.l).padding(.vertical, 9)
+                            .background(s == scope ? AnyShapeStyle(.primary) : AnyShapeStyle(Color(uiColor: .tertiarySystemFill)), in: .capsule)
+                            .frame(minHeight: 44).contentShape(.rect)
+                    }
+                    .buttonStyle(PressStyle())
+                    .accessibilityAddTraits(s == scope ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, Space.margin)
+        }
+        .padding(.vertical, Space.xs)
+        .background(.bar)
+    }
+
+    @ViewBuilder private var online: some View {
+        if let problem {
+            ProblemView(error: problem) { search(in: scope) }.listRowSeparator(.hidden)
+            if scope == .songs { onYouTube("Search on YouTube Instead") }
+        } else if !loaded.contains(scope) {
+            Section {
+                ForEach(0..<7, id: \.self) { _ in LoadingRow() }
+            } header: { Text("Searching").accessibilityAddTraits(.updatesFrequently) }
+        } else {
+            switch scope {
+            case .songs: songResults
+            case .artists: lists(artists, header: "Artists", nothing: playlistsEmpty)
+            case .albums: lists(albums, header: "Albums", nothing: playlistsEmpty)
+            case .playlists:
+                if playlists.isEmpty, soundCloud.isEmpty { playlistsEmpty } else {
+                    lists(playlists, header: "YouTube", nothing: nil)
+                    lists(soundCloud, header: "SoundCloud", nothing: nil)
+                }
+            }
+        }
+    }
+
+    private var playlistsEmpty: AnyView { AnyView(ContentUnavailableView.search(text: text).listRowSeparator(.hidden)) }
+
+    @ViewBuilder private var songResults: some View {
+        if let top = songs.first {
+            Section("Top Result") { TopResult(song: song(for: top)) { play(top) } }
+            Section("YouTube") {
+                ForEach(songs.dropFirst()) { v in SongRow(song: song(for: v)) { play(v) } }
+                onYouTube("See More on YouTube")
+            }
+        } else {
+            ContentUnavailableView.search(text: text).listRowSeparator(.hidden)
+            onYouTube("Search on YouTube Instead")
+        }
+    }
+
+    @ViewBuilder private func lists(_ found: [FoundList], header: String, nothing: AnyView?) -> some View {
+        if found.isEmpty { if let nothing { nothing } } else {
+            Section(header) {
+                ForEach(found) { item in FoundListRow(item: item, isArtist: header == "Artists") { app.open(.found(item)) } }
+            }
+        }
+    }
+
+    private func onYouTube(_ title: String) -> some View {
+        Button { app.open(.youtube(text)) } label: { Label(title, systemImage: "play.rectangle").frame(minHeight: 44) }
+    }
+
     private func song(for v: VideoCandidate) -> Song {
         if let known = library.song(v.id) { return known }
         let tidy = YouTubeAPI.tidy(title: v.title, channel: v.channel)
         return Song(id: v.id, title: tidy.title, artist: tidy.artist, duration: v.duration)
+    }
+
+    // MARK: Actions
+
+    private func play(_ v: VideoCandidate) {
+        library.remember(v)
+        app.play([v.id])
     }
 
     /// Waits for a pause in typing, because this looks through the whole library.
@@ -333,46 +598,162 @@ struct SearchView: View {
         for id in library.data.library {
             guard let s = library.song(id), s.title.localizedStandardContains(q) || s.artist.localizedStandardContains(q) else { continue }
             found.append(id)
-            if found.count == 6 { break }
+            if found.count == 4 { break }
         }
         local = found
+    }
+
+    private func suggest() async {
+        let q = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard q.count > 1, !showsResults, !q.contains("://") else { suggestions = []; return }
+        try? await Task.sleep(for: .milliseconds(250))
+        if Task.isCancelled { return }
+        let found = await Catalog(send: app.importer.send).suggestions(q)
+        if !Task.isCancelled { suggestions = found }
     }
 
     private func addRecent(_ q: String) {
         library.data.recentSearches = Array(([q] + library.data.recentSearches.filter { $0 != q }).prefix(10))
     }
 
-    /// Runs only when the user submits, because YouTube limits searches.
-    private func search() {
-        let q = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// Runs only when the user asks, because the services limit searches.
+    private func search(_ words: String? = nil, in wanted: SearchScope) {
+        let q = (words ?? text).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
-        task?.cancel()
-        isLoading = false
-        problem = nil
-        results = []
-        searched = ""
         let link = ImportLink.parse(q)
-        let video: String?
-        if case .youtubeVideo(let id)? = link { video = id } else { video = nil }
+        var video: String?
+        if case .youtubeVideo(let id)? = link { video = id }
         // Any other link belongs to the import screen.
         if link != nil, video == nil { return app.openImport(q, startNow: true) }
-        isLoading = true
-        let asked = text
+        // Nothing to do when these results are here already, unless they failed.
+        if q == asked, loaded.contains(wanted), problem == nil { text = q; scope = wanted; return }
+        task?.cancel()
+        problem = nil
+        if q != asked { loaded = []; songs = []; artists = []; albums = []; playlists = []; soundCloud = [] }
+        text = q
+        asked = q
+        scope = video == nil ? wanted : .songs
+        let now = scope, catalog = Catalog(send: app.importer.send), youtube = app.importer.youtube
         task = Task {
             do {
-                let found: [VideoCandidate]
-                if let video { found = [try await app.importer.youtube.title(of: video)] }
-                else { found = try await app.importer.youtube.search(q) }
-                try Task.checkCancellation()
-                results = found
-                searched = asked
+                switch now {
+                case .songs:
+                    let found: [VideoCandidate]
+                    if let video { found = [try await youtube.title(of: video)] } else { found = try await youtube.search(q) }
+                    try Task.checkCancellation()
+                    songs = found
+                case .artists:
+                    let found = try await catalog.artists(q)
+                    try Task.checkCancellation()
+                    artists = found
+                case .albums:
+                    let found = try await catalog.albums(q)
+                    try Task.checkCancellation()
+                    albums = found
+                case .playlists:
+                    // Either service is enough, so one failing doesn't hide the other.
+                    async let second = try? catalog.soundCloudPlaylists(q)
+                    var trouble: Error?
+                    var first: [FoundList] = []
+                    do { first = try await catalog.youTubePlaylists(q) } catch { trouble = error }
+                    let more = await second ?? []
+                    try Task.checkCancellation()
+                    if first.isEmpty, more.isEmpty, let trouble { throw trouble }
+                    playlists = first
+                    soundCloud = more
+                }
+                loaded.insert(now)
                 if video == nil { addRecent(q) }
             } catch {
                 if Task.isCancelled || error is CancellationError { return }
                 problem = error as? AppError ?? .message(error.localizedDescription)
             }
-            isLoading = false
         }
+    }
+}
+
+/// The best match, large enough to recognise at a glance.
+private struct TopResult: View {
+    let song: Song
+    let play: () -> Void
+    @Environment(AppModel.self) private var app
+    @Environment(Panels.self) private var panels
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var isCurrent: Bool { app.queue.current?.songID == song.id }
+
+    var body: some View {
+        Button(action: play) {
+            VStack(alignment: .leading, spacing: 0) {
+                RemoteImage(url: song.thumbnail, iconSize: 40)
+                    .aspectRatio(16 / 9, contentMode: .fit)
+                    .accessibilityHidden(true)
+                HStack(spacing: Space.m) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(song.title).font(.title3.bold()).lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
+                            .foregroundStyle(isCurrent ? AnyShapeStyle(.accent) : AnyShapeStyle(.primary))
+                        Text([song.artist, song.duration.map(clock) ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.subheadline).foregroundStyle(.secondary).lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                    }
+                    .multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
+                    Image(systemName: isCurrent ? "waveform" : "play.fill")
+                        .font(.title3).foregroundStyle(Color(uiColor: .systemBackground))
+                        .frame(width: 46, height: 46).background(Color.accent, in: .circle)
+                        .accessibilityHidden(true)
+                }
+                .padding(Space.l)
+            }
+            .background(.card)
+            .clipShape(.rect(cornerRadius: 18))
+            .contentShape(.rect)
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityLabel("Top result: \(song.title), \(song.artist)")
+        .accessibilityHint("Plays this song")
+        .contextActions(panels: panels, song: song)
+        .listRowInsets(EdgeInsets(top: Space.xs, leading: Space.margin, bottom: Space.m, trailing: Space.margin))
+        .listRowSeparator(.hidden)
+    }
+}
+
+private extension View {
+    /// Swipes for the large result, which has no room for a "more" button.
+    func contextActions(panels: Panels, song: Song) -> some View {
+        swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button("More", systemImage: "ellipsis") { panels.show(.song(song, playlist: nil)) }.tint(.accent)
+        }
+    }
+}
+
+private struct FoundListRow: View {
+    let item: FoundList
+    let isArtist: Bool
+    let open: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: Space.m) {
+                if isArtist {
+                    RemoteImage(url: item.artwork).frame(width: 60, height: 60).clipShape(.circle).accessibilityHidden(true)
+                } else {
+                    SquareArt(url: item.artwork, size: 60, symbol: "music.note.list")
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.title).lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
+                    if !item.detail.isEmpty { Text(item.detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(typeSize.isAccessibilitySize ? 3 : 1) }
+                }
+                .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+            }
+            .frame(minHeight: 52).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Shows its songs")
+        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
     }
 }
 
@@ -380,7 +761,7 @@ struct SearchView: View {
 private struct LoadingRow: View {
     var body: some View {
         HStack(spacing: Space.m) {
-            RoundedRectangle(cornerRadius: 7).fill(Color(uiColor: .tertiarySystemFill)).frame(width: 72, height: 40)
+            RoundedRectangle(cornerRadius: 7).fill(Color(uiColor: .tertiarySystemFill)).frame(width: 52, height: 52)
             VStack(alignment: .leading, spacing: Space.s) {
                 Capsule().fill(Color(uiColor: .tertiarySystemFill)).frame(maxWidth: 190).frame(height: 12)
                 Capsule().fill(Color(uiColor: .tertiarySystemFill)).frame(width: 110, height: 10)
@@ -389,5 +770,88 @@ private struct LoadingRow: View {
         }
         .listRowSeparator(.hidden)
         .accessibilityHidden(true)
+    }
+}
+
+// MARK: - An album, playlist or artist from elsewhere
+
+/// The songs of something found online. It plays straight away and can be saved to the library.
+struct FoundListPage: View {
+    let item: FoundList
+    @Environment(AppModel.self) private var app
+    @Environment(Library.self) private var library
+    @State private var list: ImportedPlaylist?
+    @State private var ids: [String] = []
+    @State private var problem: AppError?
+    @State private var attempt = 0
+    @State private var saved: UUID?
+
+    private var isArtist: Bool { item.detail == "Artist" }
+
+    var body: some View {
+        List {
+            header.listRowSeparator(.hidden)
+            if let problem {
+                ProblemView(error: problem) { attempt += 1 }.listRowSeparator(.hidden)
+            } else if list == nil {
+                ForEach(0..<7, id: \.self) { _ in LoadingRow() }
+            } else {
+                // A list can hold the same song twice, so rows are known by their place.
+                ForEach(Array(library.songs(ids).enumerated()), id: \.offset) { i, song in
+                    SongRow(song: song) { app.play(ids, startingAt: i) }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .navigationTitle(item.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: attempt) { await load() }
+    }
+
+    private var header: some View {
+        VStack(spacing: Space.l) {
+            if isArtist {
+                RemoteImage(url: item.artwork, iconSize: 60).frame(width: 200, height: 200).clipShape(.circle).accessibilityHidden(true)
+            } else {
+                SquareArt(url: item.artwork ?? library.songs(ids).first?.thumbnail, size: 232, symbol: "music.note.list")
+            }
+            VStack(spacing: Space.xs) {
+                Text(item.title).font(.title2.bold()).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
+                Text([item.detail, summary].filter { !$0.isEmpty }.joined(separator: " · ")).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
+            PlayShuffle(ids: ids)
+            Button(action: save) {
+                Label(saved == nil ? "Add to Library" : "Open in Library", systemImage: saved == nil ? "plus.circle" : "checkmark.circle.fill").controlTarget()
+            }
+            .buttonStyle(.borderless)
+            .disabled(ids.isEmpty)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, Space.s)
+    }
+    private var summary: String { list == nil ? "" : countOfSongs(ids.count) }
+
+    private func load() async {
+        guard list == nil else { return }
+        problem = nil
+        do {
+            guard let link = ImportLink.parse(item.link) else { throw AppError.invalidLink }
+            let found = try await app.importer.fetch(link, spotify: app.spotify)
+            try Task.checkCancellation()
+            ids = library.songs(from: found.tracks).map(\.id)
+            list = found
+        } catch {
+            if Task.isCancelled || error is CancellationError { return }
+            problem = error as? AppError ?? .message(error.localizedDescription)
+        }
+    }
+
+    private func save() {
+        if let saved, library.playlist(saved) != nil { return app.open(.playlist(saved)) }
+        guard var list else { return }
+        list.name = item.title
+        saved = library.finish(ImportService.job(from: list, url: URL(string: item.link)))
+        app.fillGenres()
+        app.say("Added “\(item.title)”")
     }
 }

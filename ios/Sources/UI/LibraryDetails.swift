@@ -1,9 +1,8 @@
 import SwiftUI
 
-/// Opens the share sheet. It covers the screen, and the video may only play while it can be seen, so playback pauses first.
+/// Opens the share sheet over whatever is on screen. The music carries on.
 @MainActor
 func openShareSheet(_ item: Any, in app: AppModel) {
-    app.player.pause()
     let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
     guard var top = scenes.first(where: { $0.activationState == .foregroundActive })?.keyWindow?.rootViewController else { return }
     while let next = top.presentedViewController { top = next }
@@ -168,12 +167,13 @@ private struct PlaylistHeader: View {
 
     private var summary: String {
         let length = library.songs(playlist.songIDs).reduce(0) { $0 + $1.plannedDuration }
-        return playlist.songIDs.isEmpty ? countOfSongs(0) : "\(countOfSongs(playlist.songIDs.count)), about \(spokenLength(length))"
+        return playlist.songIDs.isEmpty ? countOfSongs(0) : "\(countOfSongs(playlist.songIDs.count)) · \(spokenLength(length).replacingOccurrences(of: ", ", with: " "))"
     }
 
     var body: some View {
-        VStack(spacing: 14) {
-            Cover(songs: library.songs(Array(playlist.songIDs.prefix(4))), width: 272)
+        VStack(spacing: Space.l) {
+            Cover(songs: library.songs(Array(playlist.songIDs.prefix(4))), width: 240)
+                .shadow(color: .black.opacity(0.3), radius: 18, y: 8)
             VStack(spacing: 4) {
                 Text(playlist.name).font(.title.bold()).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
                 Text(summary).font(.subheadline).foregroundStyle(.secondary)
@@ -424,7 +424,7 @@ private struct RankRow: View {
     var body: some View {
         HStack(spacing: 12) {
             Text(rank, format: .number).font(.headline).monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 24, alignment: .leading)
-            if let song { Artwork(url: song.thumbnail, width: 64) }
+            if let song { SquareArt(song: song, size: 48) }
             VStack(alignment: .leading, spacing: 1) {
                 Text(entry.name).lineLimit(2)
                 if !entry.detail.isEmpty { Text(entry.detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(1) }
@@ -461,7 +461,7 @@ struct SongDetails: View {
     private func form(_ song: Song) -> some View {
         Form {
             Section {
-                Artwork(url: song.thumbnail, width: 272).frame(maxWidth: .infinity).listRowBackground(Color.clear)
+                SquareArt(song: song, size: 220).frame(maxWidth: .infinity).listRowBackground(Color.clear)
             }
             Section("Song") {
                 LabeledContent("Title") { TextField("Title", text: $title, axis: .vertical).multilineTextAlignment(.trailing) }

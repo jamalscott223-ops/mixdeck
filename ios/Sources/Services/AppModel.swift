@@ -13,11 +13,17 @@ final class AppModel {
         case playlist(UUID), smart(UUID), editSmart(UUID), songs, liked, history, stats, settings
         case importStart, importJob(UUID), importRow(job: UUID, row: UUID)
         case sections, section(UUID), addToPlan(UUID), addToPlaylist(UUID), song(String)
+        /// An album, playlist or artist found by a search or in the charts.
+        case found(FoundList)
         /// YouTube's own search page.
         case youtube(String)
     }
 
-    static let shared = AppModel(library: Library(file: demoFile), player: WebPlayer())
+    static let shared: AppModel = {
+        let app = AppModel(library: Library(file: demoFile), player: WebPlayer())
+        app.connectLockScreen()
+        return app
+    }()
     private static var demoFile: URL? {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-demo") { return Demo.makeLibrary() }
@@ -41,7 +47,25 @@ final class AppModel {
     var incomingLink: (text: String, startNow: Bool)?
     private(set) var sleep: SleepTimer?
     private(set) var isBuildingRadio = false
+    /// The song whose video is being looked for right now.
+    private(set) var finding: String?
+    /// Whether Now Playing shows the video or the cover.
+    var showsVideo = UserDefaults.standard.bool(forKey: "showsVideo") { didSet { UserDefaults.standard.set(showsVideo, forKey: "showsVideo") } }
+    /// What is popular now, for Home.
+    private(set) var charts = Catalog.Charts()
 
+    /// The song whose video is in the player.
+    @ObservationIgnored private var loaded: String?
+    @ObservationIgnored private var findTask: Task<Void, Never>?
+    @ObservationIgnored private var lookups: [String: Task<String?, Error>] = [:]
+    /// Other videos that fit a song, tried when YouTube refuses the first.
+    @ObservationIgnored private var spares: [String: [String]] = [:]
+    /// The upcoming song that was last looked up ahead of time.
+    @ObservationIgnored private var prepared: String?
+    @ObservationIgnored private let awake = KeepAwake()
+    @ObservationIgnored private let lockScreen = LockScreen()
+    @ObservationIgnored private var backgroundTask: Task<Void, Never>?
+    @ObservationIgnored private var wantsMusic = false
     @ObservationIgnored private var refusals = 0
     /// Queue items YouTube has just refused, one after the other.
     @ObservationIgnored private var refusedItems: [QueueItem] = []
@@ -64,9 +88,14 @@ final class AppModel {
         self.player = player
         player.onEnded = { [weak self] in self?.songEnded() }
         player.onRefused = { [weak self] id, permanent in self?.refused(id, permanent) }
-        player.onDuration = { [weak self] id, seconds in self?.library.edit(id) { if $0.duration == nil { $0.duration = seconds } } }
+        player.onDuration = { [weak self] _, seconds in
+            guard let self, let id = self.loaded else { return }
+            self.library.edit(id) { if $0.duration == nil { $0.duration = seconds } }
+            self.updateLockScreen()
+        }
+        player.onStatus = { [weak self] in self?.updateLockScreen() }
         player.onTime = { [weak self] now in self?.tick(now) }
-        if let song = currentSong { player.load(song.id, autoplay: false) }
+        if let song = currentSong, let video = song.videoID { loaded = song.id; player.load(video, autoplay: false) }
     }
 
     func say(_ text: String) {
@@ -90,6 +119,7 @@ final class AppModel {
         let step = now - lastPosition
         if step > 0, step < 2 { heard += step; clearRefusals() }
         lastPosition = now
+        if heard > 2 { prepareNext() }
     }
 
     var queue: PlayQueue {
@@ -121,9 +151,14 @@ final class AppModel {
     func addToQueue(_ ids: [String]) { let idle = queue.current == nil; queue.append(songIDs: ids); say("Added to queue"); if idle { startCurrent() } }
 
     func togglePlay() {
-        if player.isPlaying { player.pause() }
+        if player.isPlaying || finding != nil { pause() }
         else if player.videoID == nil || player.status == .ended { startCurrent() }
         else { player.play() }
+    }
+    func pause() {
+        wantsMusic = false
+        stopFinding()
+        player.pause()
     }
     func skip() {
         closeListen(skipped: true)
@@ -147,13 +182,117 @@ final class AppModel {
     func shuffleQueue() { queue.shuffleUpNext(using: &rng) }
 
     private func startCurrent() {
+        stopFinding()
         guard let song = currentSong else { return player.stop() }
         counted = false
         heard = 0
         lastPosition = 0
+        wantsMusic = true
         if song.unplayable { return advanceAfterFailure(song) }
-        player.load(song.id)
+        if let video = song.videoID {
+            loaded = song.id
+            player.load(video)
+        } else { find(song) }
+        updateLockScreen()
         extendIfRunningLow()
+    }
+
+    // MARK: Finding videos
+
+    /// Songs from other services get their YouTube video the first time they play.
+    private func find(_ song: Song) {
+        player.stop()
+        finding = song.id
+        findTask = Task { [weak self] in
+            do {
+                guard let video = try await self?.video(for: song) else {
+                    guard let self, !Task.isCancelled, self.finding == song.id else { return }
+                    self.finding = nil
+                    return self.advanceAfterFailure(song, "Skipped “\(song.title)”: not found on YouTube")
+                }
+                guard let self, !Task.isCancelled, self.finding == song.id else { return }
+                self.finding = nil
+                self.loaded = song.id
+                self.player.load(video)
+            } catch {
+                guard let self, !Task.isCancelled, self.finding == song.id else { return }
+                self.finding = nil
+                self.player.fail(error.localizedDescription)   // no connection, for example. Play tries again.
+            }
+        }
+    }
+    private func stopFinding() { findTask?.cancel(); finding = nil }
+
+    private func video(for song: Song) async throws -> String? {
+        if let known = library.song(song.id)?.videoID { return known }
+        let work = lookups[song.id] ?? Task { [weak self] in try await self?.lookUp(song) }
+        lookups[song.id] = work
+        defer { lookups[song.id] = nil }
+        return try await work.value
+    }
+
+    private func lookUp(_ song: Song) async throws -> String? {
+        let track = ImportedTrack(title: song.title, artist: song.artist, duration: song.duration)
+        let row = try await importer.match(ImportRow(track: track), library: [])
+        guard let best = row.chosen else { return nil }
+        spares[song.id] = Array(Matcher.rank(track, row.candidates).filter { $0.score >= Matcher.maybe && $0.video.id != best.id }.map(\.video.id).prefix(2))
+        library.edit(song.id) { $0.video = best.id; $0.refreshedAt = Date() }
+        return best.id
+    }
+
+    /// Looks up the next song while this one plays, so there is no wait between them.
+    private func prepareNext() {
+        guard let next = queue.upNext.first?.songID, next != prepared else { return }
+        prepared = next
+        guard let song = library.song(next), song.videoID == nil, !song.unplayable else { return }
+        Task { [weak self] in _ = try? await self?.video(for: song) }
+    }
+
+    // MARK: Lock screen and background
+
+    private func connectLockScreen() {
+        lockScreen.connect(
+            play: { [weak self] in if let self, !self.player.isPlaying { self.togglePlay() } },
+            pause: { [weak self] in self?.pause() },
+            next: { [weak self] in self?.skip() },
+            back: { [weak self] in self?.back() },
+            seek: { [weak self] to in self?.player.seek(to: to); self?.updateLockScreen() })
+    }
+    private func updateLockScreen() {
+        lockScreen.show(currentSong, position: player.position, duration: player.duration, isPlaying: player.isPlaying || finding != nil)
+    }
+
+    /// Carries on when the phone locks or another app opens. iOS pauses a web page's video at that moment, so it is started again.
+    func enterBackground() {
+        guard player.isPlaying || finding != nil else { return }
+        wantsMusic = true
+        awake.start()
+        backgroundTask?.cancel()
+        backgroundTask = Task { [weak self] in
+            for wait in [0.4, 0.8, 1.6, 3] {
+                try? await Task.sleep(for: .seconds(wait))
+                guard !Task.isCancelled, let self else { return }
+                if self.player.status == .paused, self.wantsMusic { self.player.play() }
+            }
+            // Paused for five minutes: let the phone rest.
+            var quiet = 0
+            while quiet < 10 {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled, let self else { return }
+                quiet = self.player.isPlaying || self.finding != nil ? 0 : quiet + 1
+            }
+            self?.awake.stop()
+        }
+    }
+    func enterForeground() {
+        backgroundTask?.cancel()
+        awake.stop()
+    }
+
+    func loadCharts() async {
+        guard charts.songs.isEmpty else { return }
+        let new = await Catalog(send: importer.send).charts()
+        if !new.songs.isEmpty || !new.albums.isEmpty { charts = new }
     }
 
     private func songEnded() {
@@ -166,7 +305,7 @@ final class AppModel {
 
     /// Updates listening history, which Auto DJ uses to tell familiar songs from new ones.
     private func closeListen(skipped: Bool) {
-        guard !counted, let id = player.videoID, player.position > 5 || !skipped else { return }
+        guard !counted, player.videoID != nil, let id = loaded, player.position > 5 || !skipped else { return }
         counted = true
         let heardEnough = !skipped || player.position > 60 || (player.duration > 0 && player.position > player.duration / 2)
         library.recordPlay(id, counted: heardEnough, seconds: heard)
@@ -174,35 +313,47 @@ final class AppModel {
     }
 
     private func refused(_ id: String, _ permanent: Bool) {
-        guard permanent, !youTubeRefuses, let song = library.song(id), let item = queue.current, item.songID == id else { return }
+        guard permanent, !youTubeRefuses, let item = queue.current, let song = library.song(item.songID), song.videoID == id else { return }
+        if let spare = spares[song.id]?.first {
+            spares[song.id]?.removeFirst()
+            library.edit(song.id) { $0.video = spare }
+            return startCurrent()
+        }
         refusedItems.append(item)
         // Three different songs in a row means YouTube is refusing this phone or network, not these songs.
         if Set(refusedItems.map(\.songID)).count >= 3 { return stopForYouTube() }
-        library.edit(id) { $0.unplayable = true }
+        library.edit(song.id) { $0.unplayable = true }
         advanceAfterFailure(song)
     }
     /// Takes back the marks on songs that did nothing wrong, and returns to the one the user wanted.
     private func stopForYouTube() {
-        for item in refusedItems { library.edit(item.songID) { $0.unplayable = false } }
+        for item in refusedItems {
+            library.edit(item.songID) {
+                $0.unplayable = false
+                if $0.isFromElsewhere { $0.video = nil }   // the first choice was as good as any
+            }
+        }
         let first = refusedItems.first
         clearRefusals()
         youTubeRefuses = true
         guard let first, queue.jump(to: first.id) != nil else { return player.pause() }
-        player.show(first.songID, problem: "YouTube isn’t playing videos here right now. Try again later or on another network.")
+        let problem = "YouTube isn’t playing videos here right now. Try again later or on another network."
+        loaded = first.songID
+        if let video = library.song(first.songID)?.videoID { player.show(video, problem: problem) } else { player.fail(problem) }
         say("YouTube isn’t playing videos right now")
     }
-    private func advanceAfterFailure(_ song: Song) {
+    private func advanceAfterFailure(_ song: Song, _ reason: String? = nil) {
         refusals += 1
         // Stop after several in a row rather than racing through the whole queue.
         guard refusals < 5 else { say("Several songs in a row can’t play here."); return halt(on: song) }
-        say("Skipped “\(song.title)”: YouTube won’t play it here")
+        say(reason ?? "Skipped “\(song.title)”: YouTube won’t play it here")
         if queue.advance(automatic: false) != nil { startCurrent() }
         else if extendSet(), queue.advance(automatic: false) != nil { startCurrent() }
         else { halt(on: song) }
     }
     /// Stops without leaving an earlier video loaded behind the title of a song that can’t play.
     private func halt(on song: Song) {
-        if player.videoID == song.id { player.pause() } else { player.stop() }
+        if player.videoID != nil, loaded == song.id { player.pause() } else { player.stop() }
     }
 
     // MARK: Auto DJ
@@ -317,7 +468,7 @@ final class AppModel {
             try? await Task.sleep(for: .seconds(max(0, date.timeIntervalSinceNow)))
             guard !Task.isCancelled, let self else { return }
             self.sleep = nil
-            self.player.pause()
+            self.pause()
         }
     }
 
@@ -327,32 +478,22 @@ final class AppModel {
     func startRadio(from song: Song) {
         stopRadio()
         if dj == .running { setDJ(false) }   // a radio is the user's own choice of music
-        library.remember(VideoCandidate(id: song.id, title: song.title, channel: song.artist, duration: song.duration))
+        library.keep([song])
         if currentSong?.id == song.id { queue.clearUpNext() } else { play([song.id]) }
-        guard !(Keychain.get(.listenBrainzToken) ?? "").isEmpty else {
-            addSimilarFromLibrary(to: song)
-            return say("Similar songs from your library. Add a ListenBrainz token in Settings for new ones.")
-        }
         isBuildingRadio = true
         say("Building a radio from “\(song.title)”")
         radioTask = Task { [weak self] in
             guard let self else { return }
             defer { if !Task.isCancelled { self.isBuildingRadio = false } }
-            var added = 0
             do {
-                for track in try await SongRadio().tracks(like: song) {
-                    let row = try await self.importer.match(ImportRow(track: track), library: self.library.librarySongs)
-                    try Task.checkCancellation()
-                    guard row.state == .matched, let v = row.chosen, !self.queue.items.contains(where: { $0.songID == v.id }) else { continue }
-                    self.library.remember(v)
-                    self.queue.append(songIDs: [v.id])
-                    added += 1
-                }
-                if added == 0 { self.addSimilarFromLibrary(to: song) }
+                let tracks = try await SongRadio(send: self.importer.send).tracks(like: song)
+                try Task.checkCancellation()
+                var have = Set(self.queue.items.map(\.songID))
+                self.queue.append(songIDs: self.library.songs(from: tracks).map(\.id).filter { have.insert($0).inserted })
             } catch {
                 guard !(error is CancellationError), !Task.isCancelled else { return }
-                if added == 0 { self.addSimilarFromLibrary(to: song) }
-                self.say(error.localizedDescription)
+                self.addSimilarFromLibrary(to: song)
+                self.say("Similar songs from your library")
             }
         }
     }
@@ -425,15 +566,15 @@ final class AppModel {
         defer { isRefreshing = false }
         let kept = ImportJob.withoutOldDetails(library.data.imports)
         if kept != library.data.imports { library.data.imports = kept }
-        let old = library.data.songs.values.filter { $0.refreshedAt < Date().addingTimeInterval(-25 * 86400) }.map(\.id)
-        guard !old.isEmpty, importer.youtube.key() != nil, let fresh = try? await importer.youtube.videos(old) else { return }
+        let old = library.data.songs.values.filter { $0.videoID != nil && $0.refreshedAt < Date().addingTimeInterval(-25 * 86400) }.map(\.id)
+        guard !old.isEmpty, importer.youtube.key() != nil, let fresh = try? await importer.youtube.videos(library.songs(old).compactMap(\.videoID)) else { return }
         // One change to the library, because every change redraws lists and saves.
         var data = library.data
         for id in old {
-            guard var s = data.songs[id] else { continue }
+            guard var s = data.songs[id], let video = s.videoID else { continue }
             s.refreshedAt = Date()
-            s.unplayable = fresh[id] == nil
-            if let d = fresh[id]?.duration { s.duration = d }
+            s.unplayable = fresh[video] == nil
+            if let d = fresh[video]?.duration { s.duration = d }
             data.songs[id] = s
         }
         library.data = data

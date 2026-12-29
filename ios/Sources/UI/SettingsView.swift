@@ -7,7 +7,6 @@ struct SettingsView: View {
             AppearanceSettings()
             YouTubeSettings()
             SpotifySettings()
-            RadioSettings()
             BackupSettings()
             TasteSettings()
             AboutSection()
@@ -20,7 +19,7 @@ struct SettingsView: View {
 
 // MARK: - Appearance
 
-/// Light, dark, or whatever the iPhone is set to.
+/// Dark unless the user picks light, or whatever the iPhone is set to.
 enum Appearance: String, CaseIterable, Identifiable {
     case system, light, dark
     static let key = "appearance"
@@ -43,7 +42,7 @@ enum Appearance: String, CaseIterable, Identifiable {
 }
 
 private struct AppearanceSettings: View {
-    @AppStorage(Appearance.key) private var appearance = Appearance.system
+    @AppStorage(Appearance.key) private var appearance = Appearance.dark
     var body: some View {
         Section {
             Picker("Appearance", selection: $appearance) {
@@ -51,7 +50,7 @@ private struct AppearanceSettings: View {
             }
             .pickerStyle(.segmented)
         } header: { Text("Appearance") } footer: {
-            Text("Automatic follows your iPhone’s light or dark setting.")
+            Text("Mixdeck starts out dark. Automatic follows your iPhone’s light or dark setting.")
         }
     }
 }
@@ -193,7 +192,7 @@ private struct YouTubeSettings: View {
             result
             if hasKey { LabeledContent("Searches left today", value: "\(SearchBudget.left) of \(SearchBudget.daily)") }
         } header: { Text("YouTube Key (Optional)") } footer: {
-            Text("You don’t need this. A key makes Mixdeck use YouTube’s official search, which keeps working if YouTube changes its site, and it lifts the 200-song limit on imported playlists.")
+            Text("You don’t need this. A key makes Mixdeck use YouTube’s official search, which keeps working if YouTube changes its site.")
         }
         .onAppear(perform: refresh)
     }
@@ -248,8 +247,8 @@ private struct SpotifySettings: View {
             }
             if hasID { account }
             if let problem { Problem(text: problem) }
-        } header: { Text("Spotify Import") } footer: {
-            Text("Only used to read playlists you import. Playlists made by Spotify itself can’t be imported.")
+        } header: { Text("Spotify Sign-In (Optional)") } footer: {
+            Text("You don’t need this. Spotify links of any length work without it. If Spotify changes its page, signing in keeps imports working. It needs a Premium account.")
         }
         .onAppear(perform: refresh)
     }
@@ -279,7 +278,6 @@ private struct SpotifySettings: View {
     }
 
     private func signIn() {
-        app.player.pause()   // the sign-in page covers the video
         isWorking = true
         problem = nil
         Task {
@@ -290,23 +288,6 @@ private struct SpotifySettings: View {
             } catch {
                 if !(error is CancellationError) { problem = error.localizedDescription }
             }
-        }
-    }
-}
-
-private struct RadioSettings: View {
-    private static let steps = [
-        Step(text: "Create a free ListenBrainz account, or sign in."),
-        Step(text: "Open your settings page and find User token.", linkTitle: "Open ListenBrainz Settings", link: "https://listenbrainz.org/settings/"),
-        Step(text: "Copy the token, come back here and paste it."),
-    ]
-
-    var body: some View {
-        Section {
-            Guide(title: "How to get a free token", steps: Self.steps)
-            KeyField(item: .listenBrainzToken, name: "ListenBrainz token", use: "Finding new songs for Song Radio")
-        } header: { Text("Song Radio (Optional)") } footer: {
-            Text("Adds new songs by similar artists. Each radio makes up to 12 YouTube searches. Without a token, radio plays from your library.")
         }
     }
 }
@@ -327,7 +308,6 @@ private struct BackupSettings: View {
             if let file { Button("Save or Send Backup", systemImage: "square.and.arrow.up") { openShareSheet(file, in: app) } }
             else { Button("Create Backup", systemImage: "doc.badge.plus", action: create) }
             Button("Restore from Backup", systemImage: "arrow.counterclockwise") {
-                app.player.pause()   // the file picker covers the video
                 picks = true
             }
             .fileImporter(isPresented: $picks, allowedContentTypes: [.json]) { result in
@@ -410,12 +390,13 @@ private struct AboutSection: View {
             link("Google Privacy Policy", "https://policies.google.com/privacy")
             LabeledContent("Version", value: version)
         } header: { Text("About") } footer: {
-            Text("Mixdeck uses YouTube API Services. It isn’t made or endorsed by YouTube, Spotify, MusicBrainz, ListenBrainz or LRCLIB.")
+            Text("Mixdeck uses YouTube API Services. It isn’t made or endorsed by YouTube, Spotify, Apple, SoundCloud, Deezer, TIDAL, Musi, MusicBrainz or LRCLIB.")
         }
     }
 
     @ViewBuilder private var limits: some View {
-        Text("YouTube only lets apps play while its video is on screen. Music stops when you lock your iPhone or leave Mixdeck.")
+        Text("Music keeps playing when your iPhone locks or you leave Mixdeck. YouTube normally keeps that for Premium members, so it could stop working at any time.")
+        Text("Now Playing can show the video or just the cover. The song plays from YouTube’s video either way.")
         Text("Songs change with a clean cut, because iPhone apps can’t fade YouTube’s player.")
         Text("Some owners block their videos in other apps. Mixdeck skips those.")
         Text("YouTube may show ads, and songs can’t be downloaded.")
@@ -423,11 +404,11 @@ private struct AboutSection: View {
 
     @ViewBuilder private var privacy: some View {
         Text("Mixdeck has no account, ads or tracking of its own. Your library, history and stats stay on this iPhone, and keys are kept in its Keychain. It only sends what each service needs:").font(.subheadline)
-        sent("YouTube", "Your searches, the videos and playlists you open, and your YouTube key. YouTube’s player may also collect data and use cookies.")
-        sent("Spotify", "Your sign-in and the playlist you import. Only if you set it up.")
-        sent("MusicBrainz", "Artist names from your library, to find genres and similar songs.")
+        sent("YouTube", "What you type in Search, the titles and artists of imported songs it has to find, the videos and playlists you open, and your YouTube key. YouTube’s player may also collect data and use cookies.")
+        sent("Spotify, SoundCloud, Deezer, TIDAL and Musi", "The links you import. SoundCloud also gets your playlist searches, Deezer your artist searches and the artist you start a radio from, and Spotify your sign-in if you set it up.")
+        sent("Apple", "Your album searches, your country for the charts, and the Apple Music links you import.")
+        sent("MusicBrainz", "Artist names from your library, to find genres.")
         sent("LRCLIB", "The song’s title and artist when you open Lyrics.")
-        sent("ListenBrainz", "Your token and the artist you start a radio from. Only if you set it up.")
     }
 
     private func sent(_ service: String, _ what: String) -> some View {

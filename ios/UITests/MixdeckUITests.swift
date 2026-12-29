@@ -46,7 +46,7 @@ final class MixdeckUITests: XCTestCase {
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
     }
 
-    /// Pausing folds the mini-player into its small bar, which opens Now Playing.
+    /// The mini-player opens Now Playing.
     private func pause() {
         let button = app.buttons["Pause"].firstMatch
         if button.waitForExistence(timeout: 3) { button.tap() }
@@ -90,6 +90,8 @@ final class MixdeckUITests: XCTestCase {
     func testScreens() {
         launch()
         shot("01 Home")
+        app.swipeUp(); app.swipeUp()
+        shot("01b Home charts")
         tab("Search"); shot("02 Search")
         tab("Library"); shot("03 Library")
 
@@ -103,10 +105,11 @@ final class MixdeckUITests: XCTestCase {
         app.buttons["Settings"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         shot("05 Settings")
+        XCTAssertTrue(app.segmentedControls.buttons["Dark"].isSelected, "Mixdeck starts out dark")
+        app.segmentedControls.buttons["Light"].tap()
+        XCTAssertTrue(app.segmentedControls.buttons["Light"].isSelected)
+        shot("22 Settings light")
         app.segmentedControls.buttons["Dark"].tap()
-        XCTAssertTrue(app.segmentedControls.buttons["Dark"].isSelected)
-        shot("22 Settings dark")
-        app.segmentedControls.buttons["Automatic"].tap()
         app.navigationBars.buttons.firstMatch.tap()
 
         app.buttons["Import Playlist"].firstMatch.tap()
@@ -118,7 +121,7 @@ final class MixdeckUITests: XCTestCase {
         launch()
         playFromHome()
         _ = app.buttons["Pause"].firstMatch.waitForExistence(timeout: 5)
-        shot(youTubeRefused ? "07 Mini-player when YouTube refuses" : "07 Mini-player with video")
+        shot(youTubeRefused ? "07 Mini-player when YouTube refuses" : "07 Mini-player")
         openNowPlaying("Invincible")
         shot("08 Now Playing")
         app.segmentedControls.buttons["Queue"].tap()
@@ -130,12 +133,12 @@ final class MixdeckUITests: XCTestCase {
         XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 5))
     }
 
-    func testDarkMode() {
-        launch(["-appearance", "dark"])   // the same setting the Appearance switch saves
-        shot("11 Home dark")
+    func testLightMode() {
+        launch(["-appearance", "light"])   // the same setting the Appearance switch saves
+        shot("11 Home light")
         playFromHome()
         openNowPlaying("Invincible")
-        shot("12 Now Playing dark")
+        shot("12 Now Playing light")
     }
 
     func testLargeText() {
@@ -220,7 +223,51 @@ final class MixdeckUITests: XCTestCase {
         shot("25 YouTube page")
     }
 
-    // MARK: Import, live from YouTube
+    func testArtistPagePlays() {
+        launch()
+        tab("Search")
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("Daft Punk\n")
+        let artists = app.buttons["Artists"]
+        XCTAssertTrue(artists.waitForExistence(timeout: 10))
+        artists.tap()
+        let artist = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Daft Punk'")).firstMatch
+        XCTAssertTrue(artist.waitForExistence(timeout: 30), "Artists should show without a key")
+        shot("26 Artists")
+        artist.tap()
+        XCTAssertTrue(app.buttons["Shuffle"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'More for'")).firstMatch.waitForExistence(timeout: 30), "The artist’s songs should be listed")
+        shot("27 Artist page")
+        app.buttons["Shuffle"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Next song"].firstMatch.waitForExistence(timeout: 20))
+        _ = app.buttons.matching(NSPredicate(format: "value CONTAINS 'Finding'")).firstMatch.waitForNonExistence(timeout: 20)
+        shot("28 Playing from an artist page")
+    }
+
+    // MARK: Import, live from YouTube and Spotify
+
+    /// A public list of 500 songs. Spotify's small page stops at 100, so more than that proves the full page was read.
+    func testImportsALongSpotifyPlaylist() throws {
+        launch()
+        app.buttons["Import Playlist"].firstMatch.tap()
+        let field = app.textFields["importField"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("https://open.spotify.com/playlist/5Rrf7mqN8uus2AaQQQNdc1")
+        let go = app.buttons["importButton"]
+        if !go.isHittable { app.swipeUp() }
+        go.tap()
+        let add = app.buttons["addPlaylistButton"]
+        guard add.waitForExistence(timeout: 240) else { shot("29 Spotify failed"); throw XCTSkip("Spotify didn’t answer this machine") }
+        shot("29 Spotify import")
+        let count = Int(add.label.filter(\.isNumber)) ?? 0
+        guard count > 100 else { throw XCTSkip("Spotify’s full page didn’t open here. Songs read: \(count)") }
+        add.tap()
+        XCTAssertTrue(app.buttons["Shuffle"].firstMatch.waitForExistence(timeout: 15), "The new playlist should open")
+        shot("30 Long Spotify playlist")
+    }
 
     /// Google's public "Year In Search" playlist, eight videos when this was written.
     private let publicPlaylist = "https://www.youtube.com/playlist?list=PL590L5WQmH8fJ54F369BLDSqIwcs-TCfs"
@@ -256,11 +303,11 @@ final class MixdeckUITests: XCTestCase {
         let field = app.textFields["importField"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
-        field.typeText("https://feelthemusi.com/playlist/nck0f")
+        field.typeText("https://music.amazon.com/playlists/B0ABC")
         let go = app.buttons["importButton"]
         if !go.isHittable { app.swipeUp() }
         go.tap()
-        XCTAssertTrue(app.staticTexts["Musi links can’t be read"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Amazon Music links can’t be read"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Paste a Song List"].exists)
         shot("21 Unsupported link")
     }

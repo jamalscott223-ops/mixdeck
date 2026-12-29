@@ -8,6 +8,8 @@ struct ImportedTrack: Codable, Hashable, Identifiable {
     var duration: Double?
     /// Already known when the source is YouTube.
     var videoID: String?
+    /// The cover, when the source gives one.
+    var art: URL?
 }
 
 struct ImportedPlaylist: Equatable {
@@ -225,7 +227,8 @@ enum Matcher {
 /// Reads a pasted track list, one song per line.
 enum TextList {
     static func parse(_ text: String) -> [ImportedTrack] {
-        text.components(separatedBy: .newlines).compactMap { line -> ImportedTrack? in
+        if let table = table(text) { return table }
+        return text.components(separatedBy: .newlines).compactMap { line -> ImportedTrack? in
             var s = line.trimmingCharacters(in: .whitespaces)
             // "12. " or "12) " numbering, but not titles such as "99 Problems".
             if let r = s.range(of: #"^\d{1,4}[.)]\s+"#, options: .regularExpression) { s.removeSubrange(r) }
@@ -238,5 +241,40 @@ enum TextList {
             }
             return ImportedTrack(title: s, artist: "")
         }
+    }
+
+    /// A CSV file as playlist exporters write them, with a heading for each column. Nil for anything else.
+    private static func table(_ text: String) -> [ImportedTrack]? {
+        guard let heading = text.prefix(while: { !$0.isNewline }).split(separator: ",", omittingEmptySubsequences: false).first, !heading.contains(" - ") else { return nil }
+        let rows = cells(text)
+        guard let names = rows.first?.map({ $0.trimmingCharacters(in: CharacterSet(charactersIn: "\u{feff} ")).lowercased() }), names.count > 1 else { return nil }
+        func column(_ options: [String]) -> Int? { options.lazy.compactMap { names.firstIndex(of: $0) }.first }
+        guard let title = column(["track name", "title", "song", "song name", "name", "track"]),
+              let artist = column(["artist name(s)", "artist name", "artist", "artists"]) else { return nil }
+        let length = column(["track duration (ms)", "duration (ms)", "duration_ms"])
+        return rows.dropFirst().compactMap { row in
+            guard row.indices.contains(title), row.indices.contains(artist), !row[title].isEmpty else { return nil }
+            let duration = length.flatMap { row.indices.contains($0) ? Double(row[$0]) : nil }.map { $0 / 1000 }
+            return ImportedTrack(title: row[title], artist: row[artist].replacingOccurrences(of: ";", with: ", "), duration: duration)
+        }
+    }
+
+    /// Splits CSV text. Quoted cells may hold commas, line breaks and doubled quotes.
+    private static func cells(_ text: String) -> [[String]] {
+        var rows: [[String]] = [], row: [String] = [], cell = "", isQuoted = false
+        var rest = text.makeIterator(), next = rest.next()
+        while let c = next {
+            next = rest.next()
+            if isQuoted {
+                if c != "\"" { cell.append(c) }
+                else if next == "\"" { cell.append("\""); next = rest.next() }
+                else { isQuoted = false }
+            } else if c == "\"" { isQuoted = true }
+            else if c == "," { row.append(cell); cell = "" }
+            else if c.isNewline { row.append(cell); rows.append(row); row = []; cell = "" }
+            else { cell.append(c) }
+        }
+        if !cell.isEmpty || !row.isEmpty { row.append(cell); rows.append(row) }
+        return rows
     }
 }

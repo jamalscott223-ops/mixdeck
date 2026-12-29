@@ -191,10 +191,46 @@ final class Library {
     /// Remembers a video's details without adding it to the library.
     @discardableResult
     func remember(_ v: VideoCandidate) -> Song {
-        let tidy = YouTubeAPI.tidy(title: v.title, channel: v.channel)
-        var s = data.songs[v.id] ?? Song(id: v.id, title: tidy.title, artist: tidy.artist)
-        if s.duration == nil { s.duration = v.duration }
+        let s = Self.song(for: v, known: data.songs[v.id])
         if data.songs[v.id] != s { data.songs[v.id] = s }
+        return s
+    }
+
+    /// A song from a list on another service, whether or not its video is known.
+    static func song(for t: ImportedTrack, known: [String: Song]) -> Song {
+        var s: Song
+        if let id = t.videoID {
+            s = song(for: VideoCandidate(id: id, title: t.title, channel: t.artist, duration: t.duration), known: known[id])
+        } else {
+            let id = Song.elsewhereID(title: t.title, artist: t.artist)
+            s = known[id] ?? Song(id: id, title: t.title, artist: t.artist, duration: t.duration)
+        }
+        if s.art == nil { s.art = t.art }
+        return s
+    }
+
+    /// The songs of a list from elsewhere, remembered but not added to the library. One the user already has is used as it is.
+    func songs(from tracks: [ImportedTrack]) -> [Song] {
+        let owned = librarySongs, all = data.songs
+        let list = tracks.map { Matcher.known($0, in: owned) ?? Self.song(for: $0, known: all) }
+        keep(list)
+        return list
+    }
+
+    /// Remembers songs without adding them to the library, in one change.
+    func keep(_ new: [Song]) {
+        var songs = data.songs
+        for s in new where songs[s.id] == nil { songs[s.id] = s }
+        if songs.count != data.songs.count { data.songs = songs }
+    }
+
+    private static func song(for v: VideoCandidate, known: Song?) -> Song {
+        var s: Song
+        if let known { s = known } else {
+            let tidy = YouTubeAPI.tidy(title: v.title, channel: v.channel)
+            s = Song(id: v.id, title: tidy.title, artist: tidy.artist)
+        }
+        if s.duration == nil { s.duration = v.duration }
         return s
     }
 
@@ -304,13 +340,28 @@ final class Library {
     @discardableResult
     func finish(_ job: ImportJob) -> UUID {
         var seen = Set<String>()
-        let ids = job.playable.compactMap { row -> String? in
-            guard let v = row.chosen, seen.insert(v.id).inserted else { return nil }
-            remember(v)
+        // Worked out on a copy and stored once, so a playlist of thousands is one change instead of thousands.
+        let owned = librarySongs
+        var songs = data.songs
+        let ids = job.ready.compactMap { row -> String? in
+            guard let v = row.chosen else {
+                // Not looked up yet. It joins as it is, and its video is found when it is about to play.
+                var track = row.track
+                track.videoID = track.videoID ?? row.kept
+                let s = Matcher.known(track, in: owned) ?? Self.song(for: track, known: songs)
+                guard seen.insert(s.id).inserted else { return nil }
+                songs[s.id] = s
+                return s.id
+            }
+            guard seen.insert(v.id).inserted else { return nil }
+            var s = Self.song(for: v, known: songs[v.id])
             // The source's names are cleaner than video titles.
-            if row.track.videoID == nil { edit(v.id) { $0.title = row.track.title; if !row.track.artist.isEmpty { $0.artist = row.track.artist } } }
+            if s.art == nil { s.art = row.track.art }
+            if row.track.videoID == nil { s.title = row.track.title; if !row.track.artist.isEmpty { s.artist = row.track.artist } }
+            songs[v.id] = s
             return v.id
         }
+        data.songs = songs
         save(ids)
         deleteJob(job.id)
         return createPlaylist(job.name, songs: ids, source: job.source, url: job.url)

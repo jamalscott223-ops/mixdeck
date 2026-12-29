@@ -8,7 +8,7 @@ import WebKit
 final class WebPlayer: NSObject {
     enum Status: Equatable { case idle, loading, playing, paused, ended, failed(String) }
 
-    private(set) var status: Status = .idle
+    private(set) var status: Status = .idle { didSet { if status != oldValue { onStatus() } } }
     private(set) var position = 0.0
     private(set) var duration = 0.0
     private(set) var videoID: String?
@@ -16,6 +16,7 @@ final class WebPlayer: NSObject {
     private(set) var needsTap = false
 
     @ObservationIgnored var onEnded: () -> Void = {}
+    @ObservationIgnored var onStatus: () -> Void = {}
     /// Called when YouTube refuses the video. `permanent` means it will never play here.
     @ObservationIgnored var onRefused: (_ videoID: String, _ permanent: Bool) -> Void = { _, _ in }
     @ObservationIgnored var onDuration: (_ videoID: String, _ seconds: Double) -> Void = { _, _ in }
@@ -78,8 +79,10 @@ final class WebPlayer: NSObject {
         jump = nil
         status = autoplay ? .loading : .paused
         run("\(autoplay ? "loadVideoById" : "cueVideoById")({videoId:'\(id)',startSeconds:\(start)})")
-        if autoplay { startWatchdog() } else { watchdog?.cancel() }
+        if autoplay { startWatchdog(); holdPageAwake() } else { watchdog?.cancel() }
     }
+    /// Stops, with the reason nothing is playing.
+    func fail(_ problem: String) { stop(); status = .failed(problem) }
     /// Shows a video without starting it, with the reason it isn't playing.
     func show(_ id: String, problem: String) { load(id, autoplay: false); status = .failed(problem) }
     func play() {
@@ -88,6 +91,7 @@ final class WebPlayer: NSObject {
         run("playVideo()")
         status = .loading
         startWatchdog()
+        holdPageAwake()
     }
     func pause() { watchdog?.cancel(); run("pauseVideo()"); needsTap = false; if isPlaying { status = .paused } }
     func seek(to seconds: Double) {
@@ -100,6 +104,16 @@ final class WebPlayer: NSObject {
     private func run(_ call: String) {
         guard ready else { return }   // the page picks up the current state once it is ready
         webView.evaluateJavaScript("p.\(call)") { _, _ in }
+    }
+
+    /// With the phone locked, iOS freezes a silent page within seconds, which is long enough to lose the next song while it
+    /// loads. A script that is still being waited for keeps the page running until the music is back.
+    private func holdPageAwake() {
+        guard ready, UIApplication.shared.applicationState == .background else { return }
+        Task { [webView] in
+            _ = try? await webView.callAsyncJavaScript(
+                "for (let i = 0; i < 60 && p.getPlayerState() !== 1; i++) await new Promise(r => setTimeout(r, 250));", contentWorld: .page)
+        }
     }
 
     /// Never leave the user looking at an endless spinner.

@@ -1,6 +1,6 @@
 import SwiftUI
 
-func countOfSongs(_ n: Int) -> String { n == 1 ? "1 song" : "\(n) songs" }
+func countOfSongs(_ n: Int) -> String { n == 1 ? "1 song" : "\(n.formatted()) songs" }
 
 /// How the playlists on the Library screen are ordered.
 enum PlaylistSort: String, CaseIterable, Identifiable {
@@ -85,11 +85,18 @@ struct LibraryView: View {
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
-                Button("Import Playlist", systemImage: "square.and.arrow.down") { app.openImport() }
-                Button("New Playlist", systemImage: "music.note.list", action: newPlaylist)
-                Button("New Smart Playlist", systemImage: "sparkles", action: newSmart)
+                Section {
+                    Button("New Playlist", systemImage: "plus", action: newPlaylist)
+                    Button("New Smart Playlist", systemImage: "sparkles", action: newSmart)
+                }
+                Section {
+                    Button("Add from Spotify", systemImage: "waveform.circle") { app.openImport() }
+                    Button("Add from YouTube", systemImage: "play.rectangle") { app.openImport() }
+                    Button("Add from Musi", systemImage: "music.note") { app.openImport() }
+                    Button("Add from Another App", systemImage: "square.and.arrow.down") { app.openImport() }
+                    Button("Import a File", systemImage: "doc") { app.openImport() }
+                }
                 if library.data.playlists.count > 1 {
-                    Divider()
                     Picker(selection: $sort) {
                         ForEach(PlaylistSort.allCases) { Text($0.rawValue).tag($0) }
                     } label: { Label("Sort Playlists", systemImage: "arrow.up.arrow.down") }
@@ -181,14 +188,11 @@ struct LibraryView: View {
                 Button("Queue", systemImage: "text.append") { app.addToQueue(p.songIDs) }.tint(.accent).disabled(p.songIDs.isEmpty)
             }
             .contextMenu {
-                // Left empty while a video plays, because the menu could open over it. The swipe actions still work.
-                if !app.player.isPlaying {
-                    Button("Play", systemImage: "play") { app.play(p.songIDs) }.disabled(p.songIDs.isEmpty)
-                    Button("Shuffle", systemImage: "shuffle") { app.play(p.songIDs, shuffled: true) }.disabled(p.songIDs.isEmpty)
-                    Button("Add to Queue", systemImage: "text.append") { app.addToQueue(p.songIDs) }.disabled(p.songIDs.isEmpty)
-                    Button("Rename", systemImage: "pencil") { rename(p) }
-                    Button("Delete Playlist", systemImage: "trash", role: .destructive) { deleting = p }
-                }
+                Button("Play", systemImage: "play") { app.play(p.songIDs) }.disabled(p.songIDs.isEmpty)
+                Button("Shuffle", systemImage: "shuffle") { app.play(p.songIDs, shuffled: true) }.disabled(p.songIDs.isEmpty)
+                Button("Add to Queue", systemImage: "text.append") { app.addToQueue(p.songIDs) }.disabled(p.songIDs.isEmpty)
+                Button("Rename", systemImage: "pencil") { rename(p) }
+                Button("Delete Playlist", systemImage: "trash", role: .destructive) { deleting = p }
             }
     }
 
@@ -234,7 +238,7 @@ private struct PlaylistRow: View {
     @Environment(Library.self) private var library
     var body: some View {
         HStack(spacing: 12) {
-            Cover(songs: library.songs(Array(playlist.songIDs.prefix(4))), width: 96)
+            Cover(songs: library.songs(Array(playlist.songIDs.prefix(4))), width: 64)
             VStack(alignment: .leading, spacing: 2) {
                 Text(playlist.name).fontWeight(.medium).lineLimit(2)
                 Text([countOfSongs(playlist.songIDs.count), playlist.source].compactMap { $0 }.joined(separator: " · "))
@@ -487,7 +491,7 @@ struct SongPicker: View {
             if isOn { picked.removeAll { $0 == song.id } } else { picked.append(song.id) }
         } label: {
             HStack(spacing: 12) {
-                Artwork(url: song.thumbnail, width: 72)
+                SquareArt(song: song, size: 52)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(song.title).lineLimit(2)
                     Text(song.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
