@@ -25,11 +25,16 @@ final class KeepAwake {
 
     /// One second of silence as a WAV file: 8,000 samples of 16 bits, one channel.
     private static let second: Data = {
-        func bytes<T: FixedWidthInteger>(_ n: T) -> Data { withUnsafeBytes(of: n.littleEndian) { Data($0) } }
         let size: UInt32 = 16_000
-        var d = Data("RIFF".utf8) + bytes(36 + size) + Data("WAVEfmt ".utf8)
-        d += bytes(UInt32(16)) + bytes(UInt16(1)) + bytes(UInt16(1)) + bytes(UInt32(8_000)) + bytes(size) + bytes(UInt16(2)) + bytes(UInt16(16))
-        d += Data("data".utf8) + bytes(size) + Data(count: Int(size))
+        var d = Data()
+        func add(_ word: String) { d.append(contentsOf: Array(word.utf8)) }
+        func add(_ n: UInt32) { withUnsafeBytes(of: n.littleEndian) { d.append(contentsOf: $0) } }
+        add("RIFF"); add(36 + size); add("WAVEfmt "); add(16)
+        add(0x0001_0001)   // plain samples, one channel
+        add(8_000); add(size)
+        add(0x0010_0002)   // two bytes a sample, 16 bits
+        add("data"); add(size)
+        d.append(Data(count: Int(size)))
         return d
     }()
 }
