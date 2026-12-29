@@ -74,16 +74,20 @@ struct RootView: View {
         app.currentSong != nil && app.showsNowPlaying && pageIsOpen && (app.showsVideo || player.needsTap)
     }
 
+    /// Tapping the tab that is already open goes back to its first page.
+    private var tabs: Binding<AppModel.Tab> {
+        Binding(get: { app.tab }, set: { if $0 == app.tab { app.paths[$0] = [] } else { app.tab = $0 } })
+    }
+
     /// Slides well past the bottom edge, so nothing of the page is left when it is removed.
     private var pageTransition: AnyTransition {
         reduceMotion ? AnyTransition.opacity : AnyTransition.offset(y: placement.bounds.height + 200)
     }
 
     var body: some View {
-        @Bindable var app = app
         let video = placement.video
         ZStack(alignment: .topLeading) {
-            TabView(selection: $app.tab) {
+            TabView(selection: tabs) {
                 tab(.home, "Home", "house") { HomeView() }
                 tab(.search, "Search", "magnifyingglass") { SearchView() }
                 tab(.dj, "Auto DJ", "dial.medium") { AutoDJView() }
@@ -216,6 +220,7 @@ struct MiniPlayer: View {
             .font(.title3).buttonStyle(.plain)
         }
         .padding(.leading, Space.s).padding(.trailing, Space.xs).padding(.vertical, Space.s)
+        .highPriorityGesture(DragGesture(minimumDistance: 24).onEnded { swiped($0.translation) })
         .background(.card)
         .overlay(alignment: .bottom) { ProgressLine() }
         .clipShape(.rect(cornerRadius: 16))
@@ -223,6 +228,13 @@ struct MiniPlayer: View {
         .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
         .padding(.horizontal, Space.s).padding(.top, Space.xs).padding(.bottom, Space.s)
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+    }
+
+    /// Up opens Now Playing. Left and right change the song.
+    private func swiped(_ move: CGSize) {
+        if abs(move.height) > abs(move.width) { if move.height < -30 { app.showsNowPlaying = true } }
+        else if move.width < -50 { app.skip() }
+        else if move.width > 50 { app.back() }
     }
 
     /// The artist, unless there is something the user should know.

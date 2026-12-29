@@ -125,7 +125,8 @@ final class Library {
     private func scheduleSave() {
         guard saving == nil else { return }
         saving = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(1))
+            // Checking an import changes something every second, so those changes are saved together.
+            try? await Task.sleep(for: .seconds(self?.data.imports.isEmpty == false ? 10 : 1))
             guard !Task.isCancelled, let self else { return }
             self.saving = nil
             guard self.makeCopy() else { return self.saveFinished(false) }

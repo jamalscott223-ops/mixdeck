@@ -47,6 +47,9 @@ struct ImportView: View {
             }
             .scrollDismissesKeyboard(.interactively)
         }
+        .fileImporter(isPresented: $choosesFile, allowedContentTypes: [.commaSeparatedText, .plainText]) { result in
+            if case .success(let url) = result { importFile(url) }
+        }
         .navigationTitle("Import Playlist")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear(perform: appeared)
@@ -143,7 +146,7 @@ struct ImportView: View {
         } description: {
             Text(AppError.needsSpotifySignIn.errorDescription ?? "")
         } actions: {
-            Button("Sign In to Spotify") { signInThenRetry() }.buttonStyle(.borderedProminent)
+            Button("Sign In to Spotify") { signInThenRetry() }.buttonStyle(.bordered)
         }
     }
 
@@ -153,7 +156,7 @@ struct ImportView: View {
         } description: {
             Text("\(service.reason)\n\n\(service.alternative)")
         } actions: {
-            if service != .notAPlaylist { Button("Paste a Song List", action: openList).buttonStyle(.borderedProminent) }
+            if service != .notAPlaylist { Button("Paste a Song List", action: openList).buttonStyle(.bordered) }
         }
     }
 
@@ -183,9 +186,6 @@ struct ImportView: View {
             }
         }
         .id("songList")
-        .fileImporter(isPresented: $choosesFile, allowedContentTypes: [.commaSeparatedText, .plainText]) { result in
-            if case .success(let url) = result { importFile(url) }
-        }
     }
 
     private var supported: some View {
@@ -213,6 +213,7 @@ struct ImportView: View {
     private func appeared() {
         hasSpotify = !(app.spotify.clientID ?? "").isEmpty
         if app.incomingLink != nil { return takeIncoming() }
+        if app.wantsFile { app.wantsFile = false; choosesFile = true; return }
         // Back from Settings with Spotify set up: carry on where the user left off.
         if hasSpotify, phase == .failed(.needsSpotifySetup) { start() }
     }

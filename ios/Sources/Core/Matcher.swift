@@ -32,7 +32,7 @@ struct VideoCandidate: Codable, Hashable, Identifiable {
 enum Matcher {
     static let sure = 0.72
     static let maybe = 0.45
-    private static let noise: Set<String> = ["official", "video", "audio", "music", "lyrics", "lyric", "hd", "hq", "4k", "visualizer", "remastered", "remaster", "feat", "ft", "featuring", "with", "explicit", "clean", "version", "mv", "the", "a"]
+    static let noise: Set<String> = ["official", "video", "audio", "music", "lyrics", "lyric", "hd", "hq", "4k", "visualizer", "remastered", "remaster", "feat", "ft", "featuring", "with", "explicit", "clean", "version", "mv", "the", "a"]
     /// Versions that are wrong unless the source asked for them.
     private static let variants: [String] = ["cover", "karaoke", "instrumental", "live", "remix", "sped", "slowed", "nightcore", "reaction", "tutorial", "8d", "acoustic", "mashup"]
 
@@ -70,9 +70,16 @@ enum Matcher {
         return Set(kept.isEmpty ? all : kept)
     }
 
+    /// The title without "(feat. …)", which one service adds and another leaves out.
+    private static func withoutGuests(_ title: String) -> String {
+        guard words(title).contains(where: { ["feat", "ft", "featuring"].contains($0) }) else { return title }
+        let guests = #"\s*[\(\[]\s*(feat|ft|featuring)\b[^\)\]]*[\)\]]|\s+(feat|ft|featuring)\b[^\(\[]*"#
+        return title.replacingOccurrences(of: guests, with: " ", options: [.regularExpression, .caseInsensitive])
+    }
+
     /// The same for two uploads of one song, such as its video and its audio. Nil when that can't be told.
     static func identity(_ song: Song) -> String? {
-        let title = core(song.title), artist = core(song.artist)
+        let title = core(withoutGuests(song.title)), artist = core(MusicBrainz.mainArtist(song.artist))
         guard !title.isEmpty, !artist.isEmpty else { return nil }
         return title.sorted().joined(separator: " ") + "|" + artist.sorted().joined(separator: " ")
     }
@@ -131,6 +138,8 @@ enum Matcher {
         } else { s += 0.07 }
         for v in found.variants where !want.asked.contains(v) { s -= 0.3 }
         if found.isOfficial { s += 0.05 }
+        // The artist and length alone would accept another song by the same artist.
+        if title < 0.5 { s = min(s, maybe - 0.01) }
         return min(1, max(0, s))
     }
 
@@ -156,7 +165,7 @@ enum Matcher {
         private let places: [String: [Int]]
 
         init(_ songs: [Song]) {
-            let found = songs.map { Found(title: $0.title, channel: $0.artist, duration: $0.duration) }
+            let found = songs.map { Found(title: Matcher.withoutGuests($0.title), channel: $0.artist, duration: $0.duration) }
             var places: [String: [Int]] = [:]
             for (i, song) in songs.enumerated() where !song.unplayable {
                 for word in found[i].title { places[word, default: []].append(i) }
@@ -194,7 +203,9 @@ enum Matcher {
             var bestScore = 0.0
             for i in touched where Double(hits[i]) >= enough {
                 let s = Matcher.compare(want, found[i])
-                guard s >= Matcher.certain else { continue }
+                // More words in the title mean another song: "Stay With Me" isn't "Stay".
+                let extra = found[i].title.subtracting(want.asked).subtracting(want.artist).subtracting(Matcher.noise)
+                guard s >= Matcher.certain, extra.isEmpty else { continue }
                 // Equal scores go to the song nearer the top of the library.
                 if let b = best, bestScore > s || (bestScore == s && b < i) { continue }
                 best = i

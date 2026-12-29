@@ -37,7 +37,7 @@ struct AutoDJView: View {
         } description: {
             Text("It builds sets from your library. Import a playlist to get going.")
         } actions: {
-            Button("Import Playlist") { app.openImport() }.buttonStyle(.borderedProminent)
+            Button("Import Playlist") { app.openImport() }.buttonStyle(.bordered)
         }
     }
 

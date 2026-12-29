@@ -94,7 +94,7 @@ struct LibraryView: View {
                     Button("Add from YouTube", systemImage: "play.rectangle") { app.openImport() }
                     Button("Add from Musi", systemImage: "music.note") { app.openImport() }
                     Button("Add from Another App", systemImage: "square.and.arrow.down") { app.openImport() }
-                    Button("Import a File", systemImage: "doc") { app.openImport() }
+                    Button("Import a File", systemImage: "doc") { app.wantsFile = true; app.openImport() }
                 }
                 if library.data.playlists.count > 1 {
                     Picker(selection: $sort) {

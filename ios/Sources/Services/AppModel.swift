@@ -1,5 +1,7 @@
 import Accessibility
+import AVFoundation
 import Foundation
+import Network
 import Observation
 import SwiftUI
 
@@ -45,12 +47,21 @@ final class AppModel {
     var paths: [Tab: [Route]] = [:]
     /// Text waiting to be put in the import field. `startNow` means the user already chose to import it.
     var incomingLink: (text: String, startNow: Bool)?
+    /// The user chose to import a file, so the import page opens the file picker.
+    var wantsFile = false
     private(set) var sleep: SleepTimer?
     private(set) var isBuildingRadio = false
     /// The song whose video is being looked for right now.
     private(set) var finding: String?
     /// Whether Now Playing shows the video or the cover.
     var showsVideo = UserDefaults.standard.bool(forKey: "showsVideo") { didSet { UserDefaults.standard.set(showsVideo, forKey: "showsVideo") } }
+    /// Whether similar songs are added when the queue runs out. Off until the user turns it on, because only they change the queue.
+    var playsSimilar = UserDefaults.standard.bool(forKey: "playsSimilar") {
+        didSet {
+            UserDefaults.standard.set(playsSimilar, forKey: "playsSimilar")
+            if playsSimilar { addSimilar() }
+        }
+    }
     /// What is popular now, for Home.
     private(set) var charts = Catalog.Charts()
 
@@ -66,6 +77,11 @@ final class AppModel {
     @ObservationIgnored private let lockScreen = LockScreen()
     @ObservationIgnored private var backgroundTask: Task<Void, Never>?
     @ObservationIgnored private var wantsMusic = false
+    @ObservationIgnored private let network = NWPathMonitor()
+    /// The user pressed Back, so songs that can't play are passed in that direction.
+    @ObservationIgnored private var isGoingBack = false
+    /// Videos YouTube refused, so a new search doesn't choose them again.
+    @ObservationIgnored private var refusedVideos: Set<String> = []
     @ObservationIgnored private var refusals = 0
     /// Queue items YouTube has just refused, one after the other.
     @ObservationIgnored private var refusedItems: [QueueItem] = []
@@ -77,6 +93,9 @@ final class AppModel {
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private var sleepTask: Task<Void, Never>?
     @ObservationIgnored private var radioTask: Task<Void, Never>?
+    @ObservationIgnored private var similarTask: Task<Void, Never>?
+    /// The queue has run out and the music goes on as soon as similar songs arrive.
+    @ObservationIgnored private var waitsForSimilar = false
     @ObservationIgnored private var genreTask: Task<Void, Never>?
     @ObservationIgnored private var heard = 0.0
     @ObservationIgnored private var lastPosition = 0.0
@@ -93,7 +112,8 @@ final class AppModel {
             self.library.edit(id) { if $0.duration == nil { $0.duration = seconds } }
             self.updateLockScreen()
         }
-        player.onStatus = { [weak self] in self?.updateLockScreen() }
+        player.onStatus = { [weak self] in self?.updateLockScreen(); self?.stayAwake() }
+        player.onRemote = { [weak self] next in if next { self?.skip() } else { self?.back() } }
         player.onTime = { [weak self] now in self?.tick(now) }
         if let song = currentSong, let video = song.videoID { loaded = song.id; player.load(video, autoplay: false) }
     }
@@ -111,6 +131,7 @@ final class AppModel {
     func open(_ route: Route, in tab: Tab? = nil) {
         if let tab { self.tab = tab }
         showsNowPlaying = false
+        guard paths[self.tab]?.last != route else { return }   // a quick double tap
         paths[self.tab, default: []].append(route)
     }
 
@@ -153,7 +174,7 @@ final class AppModel {
     func togglePlay() {
         if player.isPlaying || finding != nil { pause() }
         else if player.videoID == nil || player.status == .ended { startCurrent() }
-        else { player.play() }
+        else { wantsMusic = true; player.play() }
     }
     func pause() {
         wantsMusic = false
@@ -163,18 +184,22 @@ final class AppModel {
     func skip() {
         closeListen(skipped: true)
         clearRefusals()
-        if queue.advance(automatic: false) != nil { startCurrent() } else if extendSet() { queue.advance(automatic: false); startCurrent() } else { player.pause() }
+        if queue.advance(automatic: false) != nil { startCurrent() } else if extendSet() { queue.advance(automatic: false); startCurrent() }
+        else {
+            pause()
+            say(waitForSimilar() ? "Finding similar songs…" : "That was the last song in the queue")
+        }
     }
     func back() {
         if player.position > 4 || queue.index == 0 { player.seek(to: 0) }
-        else if queue.goBack() != nil { startCurrent() }
+        else if queue.goBack() != nil { clearRefusals(); isGoingBack = true; startCurrent() }
     }
     func jump(to item: QueueItem) {
         closeListen(skipped: true)
         clearRefusals()
         if queue.jump(to: item.id) != nil { retryCurrent(); startCurrent() }
     }
-    private func clearRefusals() { refusals = 0; refusedItems = []; youTubeRefuses = false }
+    private func clearRefusals() { refusals = 0; refusedItems = []; youTubeRefuses = false; isGoingBack = false }
     /// A song the user picks always gets another try, even if YouTube refused it before.
     private func retryCurrent() {
         if let song = currentSong, song.unplayable { library.edit(song.id) { $0.unplayable = false } }
@@ -188,11 +213,13 @@ final class AppModel {
         heard = 0
         lastPosition = 0
         wantsMusic = true
+        waitsForSimilar = false
         if song.unplayable { return advanceAfterFailure(song) }
         if let video = song.videoID {
             loaded = song.id
             player.load(video)
         } else { find(song) }
+        stayAwake()
         updateLockScreen()
         extendIfRunningLow()
     }
@@ -234,10 +261,11 @@ final class AppModel {
     private func lookUp(_ song: Song) async throws -> String? {
         let track = ImportedTrack(title: song.title, artist: song.artist, duration: song.duration)
         let row = try await importer.match(ImportRow(track: track), library: [])
-        guard let best = row.chosen else { return nil }
-        spares[song.id] = Array(Matcher.rank(track, row.candidates).filter { $0.score >= Matcher.maybe && $0.video.id != best.id }.map(\.video.id).prefix(2))
-        library.edit(song.id) { $0.video = best.id; $0.refreshedAt = Date() }
-        return best.id
+        let good = Matcher.rank(track, row.candidates).filter { $0.score >= Matcher.maybe && !refusedVideos.contains($0.video.id) }.map(\.video.id)
+        guard let best = good.first else { return nil }
+        spares[song.id] = Array(good.dropFirst().prefix(2))
+        library.edit(song.id) { $0.video = best; $0.refreshedAt = Date() }
+        return best
     }
 
     /// Looks up the next song while this one plays, so there is no wait between them.
@@ -245,18 +273,48 @@ final class AppModel {
         guard let next = queue.upNext.first?.songID, next != prepared else { return }
         prepared = next
         guard let song = library.song(next), song.videoID == nil, !song.unplayable else { return }
-        Task { [weak self] in _ = try? await self?.video(for: song) }
+        Task { [weak self] in
+            do { _ = try await self?.video(for: song) } catch {
+                // No connection, for example. Looks again in a while.
+                try? await Task.sleep(for: .seconds(20))
+                if self?.prepared == next { self?.prepared = nil }
+            }
+        }
     }
 
     // MARK: Lock screen and background
 
     private func connectLockScreen() {
         lockScreen.connect(
-            play: { [weak self] in if let self, !self.player.isPlaying { self.togglePlay() } },
+            play: { [weak self] in if let self, !self.player.isPlaying, self.finding == nil { self.togglePlay() } },
             pause: { [weak self] in self?.pause() },
+            toggle: { [weak self] in self?.togglePlay() },
             next: { [weak self] in self?.skip() },
             back: { [weak self] in self?.back() },
             seek: { [weak self] to in self?.player.seek(to: to); self?.updateLockScreen() })
+        network.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            Task { @MainActor [weak self] in self?.connectionIsBack() }
+        }
+        network.start(queue: .main)
+        NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap { AVAudioSession.InterruptionType(rawValue: $0) }
+            let options = AVAudioSession.InterruptionOptions(rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            guard type == .ended, options.contains(.shouldResume) else { return }
+            Task { @MainActor [weak self] in self?.callIsOver() }
+        }
+    }
+    /// Carries on after a tunnel or a lift, if the music stopped for want of a connection.
+    private func connectionIsBack() {
+        guard wantsMusic, finding == nil, !youTubeRefuses, case .failed = player.status else { return }
+        if player.videoID == nil { startCurrent() } else { player.play() }
+    }
+    private func callIsOver() {
+        if wantsMusic, player.status == .paused { player.play() }
+    }
+    /// Music that starts from the lock screen, or again after a call, needs the app kept awake as well.
+    private func stayAwake() {
+        if player.isPlaying || finding != nil, !awake.isOn, UIApplication.shared.applicationState == .background { enterBackground() }
     }
     private func updateLockScreen() {
         lockScreen.show(currentSong, position: player.position, duration: player.duration, isPlaying: player.isPlaying || finding != nil)
@@ -301,6 +359,7 @@ final class AppModel {
         if sleep == .endOfSong { setSleep(nil); return say("Sleep timer finished") }
         if queue.advance(automatic: true) != nil { startCurrent() }
         else if extendSet(), queue.advance(automatic: true) != nil { startCurrent() }
+        else { _ = waitForSimilar() }
     }
 
     /// Updates listening history, which Auto DJ uses to tell familiar songs from new ones.
@@ -314,6 +373,12 @@ final class AppModel {
 
     private func refused(_ id: String, _ permanent: Bool) {
         guard permanent, !youTubeRefuses, let item = queue.current, let song = library.song(item.songID), song.videoID == id else { return }
+        // Its video was found on an earlier day and has been blocked since, so it is looked up again.
+        if song.isFromElsewhere, spares[song.id] == nil {
+            refusedVideos.insert(id)
+            library.edit(song.id) { $0.video = nil }
+            return startCurrent()
+        }
         if let spare = spares[song.id]?.first {
             spares[song.id]?.removeFirst()
             library.edit(song.id) { $0.video = spare }
@@ -335,6 +400,7 @@ final class AppModel {
         }
         let first = refusedItems.first
         clearRefusals()
+        refusedVideos = []
         youTubeRefuses = true
         guard let first, queue.jump(to: first.id) != nil else { return player.pause() }
         let problem = "YouTube isn’t playing videos here right now. Try again later or on another network."
@@ -347,12 +413,15 @@ final class AppModel {
         // Stop after several in a row rather than racing through the whole queue.
         guard refusals < 5 else { say("Several songs in a row can’t play here."); return halt(on: song) }
         say(reason ?? "Skipped “\(song.title)”: YouTube won’t play it here")
+        if isGoingBack, queue.goBack() != nil { return startCurrent() }
+        isGoingBack = false
         if queue.advance(automatic: false) != nil { startCurrent() }
         else if extendSet(), queue.advance(automatic: false) != nil { startCurrent() }
         else { halt(on: song) }
     }
     /// Stops without leaving an earlier video loaded behind the title of a song that can’t play.
     private func halt(on song: Song) {
+        wantsMusic = false
         if player.videoID != nil, loaded == song.id { player.pause() } else { player.stop() }
     }
 
@@ -385,13 +454,13 @@ final class AppModel {
         if !hadCurrent { return startCurrent() }
         if now { return skip() }
         if finished, queue.advance(automatic: false) != nil { return startCurrent() }
-        if !player.isPlaying { togglePlay() }
+        if !player.isPlaying, finding == nil { togglePlay() }
         say("Your set starts after the songs already queued")
     }
 
     /// For Siri and Shortcuts, where the user asked to start straight away.
     func startDJNow() {
-        guard dj != .running else { if !player.isPlaying { togglePlay() }; showsNowPlaying = true; return }
+        guard dj != .running else { if !player.isPlaying, finding == nil { togglePlay() }; showsNowPlaying = true; return }
         replan()
         guard plannedCount > 0 else { tab = .dj; return say("Add some songs first, then start Auto DJ") }
         dj = .reviewing
@@ -443,7 +512,9 @@ final class AppModel {
         if queue.advance(automatic: false) != nil { startCurrent() }
     }
 
-    private func extendIfRunningLow() { if dj == .running, queue.upNext.count < 2 { extendSet() } }
+    private func extendIfRunningLow() {
+        if dj == .running { if queue.upNext.count < 2 { extendSet() } } else { addSimilar() }
+    }
 
     /// Adds another round of the set. Only ever runs while Auto DJ is on.
     @discardableResult
@@ -480,6 +551,8 @@ final class AppModel {
         if dj == .running { setDJ(false) }   // a radio is the user's own choice of music
         library.keep([song])
         if currentSong?.id == song.id { queue.clearUpNext() } else { play([song.id]) }
+        similarTask?.cancel()   // the radio brings its own songs
+        similarTask = nil
         isBuildingRadio = true
         say("Building a radio from “\(song.title)”")
         radioTask = Task { [weak self] in
@@ -495,6 +568,46 @@ final class AppModel {
                 self.addSimilarFromLibrary(to: song)
                 self.say("Similar songs from your library")
             }
+        }
+    }
+
+    /// Adds a few similar songs behind the last one in the queue, if the user has turned that on.
+    private func addSimilar() {
+        guard playsSimilar, dj != .running, !isBuildingRadio, similarTask == nil, queue.repeatMode == .off, queue.upNext.isEmpty, let song = currentSong else { return }
+        similarTask = Task { [weak self] in
+            guard let send = self?.importer.send else { return }
+            let tracks = (try? await SongRadio(send: send).tracks(like: song)) ?? []
+            guard !Task.isCancelled, let self else { return }
+            self.similarTask = nil
+            let waited = self.waitsForSimilar
+            self.waitsForSimilar = false
+            guard self.playsSimilar, self.dj != .running else { return }
+            guard self.currentSong?.id == song.id else { return self.addSimilar() }   // another song has started since
+            if self.queue.upNext.isEmpty {
+                var have = Set(self.queue.items.map(\.songID))
+                self.queue.append(songIDs: Array(self.library.songs(from: tracks).map(\.id).filter { have.insert($0).inserted }.prefix(10)))
+            }
+            guard waited else { return }
+            if self.queue.advance(automatic: false) != nil { self.startCurrent() } else { self.say("No similar songs found") }
+        }
+    }
+    private func waitForSimilar() -> Bool {
+        addSimilar()
+        waitsForSimilar = similarTask != nil
+        return waitsForSimilar
+    }
+
+    /// Opens the page of the song's main artist.
+    func openArtist(of song: Song) {
+        let name = MusicBrainz.mainArtist(song.artist)
+        guard !name.isEmpty else { return }
+        say("Opening \(name)")
+        Task { [weak self] in
+            guard let send = self?.importer.send else { return }
+            let found = (try? await Catalog(send: send).artists(name)) ?? []
+            guard let self else { return }
+            guard let artist = found.first(where: { Matcher.words($0.title) == Matcher.words(name) }) ?? found.first else { return self.say("Couldn’t find \(name)") }
+            self.open(.found(artist))
         }
     }
 
@@ -608,7 +721,7 @@ final class AppModel {
                 guard library.job(id)?.rows.first(where: { $0.id == row.id })?.state == .waiting else { continue }
                 replace(result, in: id)
                 // Without a key, searches go at the pace of a person.
-                if importer.youtube.key() == nil, result.needsSearch { try await Task.sleep(for: .seconds(1)) }
+                if importer.youtube.key() == nil, result.needsSearch, Matcher.known(row.track, in: owned) == nil { try await Task.sleep(for: .seconds(1)) }
             } catch is CancellationError { return }
             catch { matchProblem = error as? AppError ?? .message(error.localizedDescription); return }
         }

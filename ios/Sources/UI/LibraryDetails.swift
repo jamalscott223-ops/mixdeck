@@ -125,7 +125,7 @@ struct PlaylistView: View {
         } description: {
             Text("Add songs from your library, or use Add to Playlist on any song.")
         } actions: {
-            Button("Add Songs") { app.open(.addToPlaylist(id)) }.buttonStyle(.borderedProminent)
+            Button("Add Songs") { app.open(.addToPlaylist(id)) }.buttonStyle(.bordered)
         }
     }
 

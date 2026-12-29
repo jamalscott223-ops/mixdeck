@@ -13,8 +13,11 @@ final class KeepAwake {
         try? AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
     }
 
+    /// False after a phone call too, because iOS stops the sound then.
+    var isOn: Bool { silence?.isPlaying == true }
+
     func start() {
-        guard silence == nil else { return }
+        guard !isOn else { return }
         Self.prepare()
         try? AVAudioSession.sharedInstance().setActive(true)
         silence = try? AVAudioPlayer(data: Self.second)
@@ -45,7 +48,7 @@ final class LockScreen {
     private var artwork: (url: URL, image: MPMediaItemArtwork)?
     private var loading: Task<Void, Never>?
 
-    func connect(play: @escaping @MainActor () -> Void, pause: @escaping @MainActor () -> Void, next: @escaping @MainActor () -> Void,
+    func connect(play: @escaping @MainActor () -> Void, pause: @escaping @MainActor () -> Void, toggle: @escaping @MainActor () -> Void, next: @escaping @MainActor () -> Void,
                  back: @escaping @MainActor () -> Void, seek: @escaping @MainActor (Double) -> Void) {
         let center = MPRemoteCommandCenter.shared()
         func add(_ command: MPRemoteCommand, _ action: @escaping @MainActor () -> Void) {
@@ -56,6 +59,7 @@ final class LockScreen {
         }
         add(center.playCommand, play)
         add(center.pauseCommand, pause)
+        add(center.togglePlayPauseCommand, toggle)   // the button on wired headphones
         add(center.nextTrackCommand, next)
         add(center.previousTrackCommand, back)
         center.changePlaybackPositionCommand.addTarget { event in

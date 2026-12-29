@@ -393,6 +393,7 @@ struct SearchView: View {
             guard !showsResults else { return }
             task?.cancel()
             problem = nil
+            if !loaded.contains(scope) { asked = "" }   // stopped midway, so these words have to be searched again
         }
         .task(id: text) { await findLocal() }
         .task(id: text) { await suggest() }
@@ -620,6 +621,8 @@ struct SearchView: View {
     private func search(_ words: String? = nil, in wanted: SearchScope) {
         let q = (words ?? text).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
+        // Results would otherwise load behind the keyboard after a tap on a suggestion.
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         let link = ImportLink.parse(q)
         var video: String?
         if case .youtubeVideo(let id)? = link { video = id }
@@ -665,7 +668,7 @@ struct SearchView: View {
                 loaded.insert(now)
                 if video == nil { addRecent(q) }
             } catch {
-                if Task.isCancelled || error is CancellationError { return }
+                if Task.isCancelled || error is CancellationError || scope != now { return }
                 problem = error as? AppError ?? .message(error.localizedDescription)
             }
         }
@@ -711,18 +714,13 @@ private struct TopResult: View {
         .buttonStyle(PressStyle())
         .accessibilityLabel("Top result: \(song.title), \(song.artist)")
         .accessibilityHint("Plays this song")
-        .contextActions(panels: panels, song: song)
+        .overlay(alignment: .topTrailing) {
+            IconButton(title: "More for \(song.title)", symbol: "ellipsis") { panels.show(.song(song, playlist: nil)) }
+                .buttonStyle(.plain).foregroundStyle(Color.white)
+                .background(Color.black.opacity(0.5), in: .circle).padding(Space.s)
+        }
         .listRowInsets(EdgeInsets(top: Space.xs, leading: Space.margin, bottom: Space.m, trailing: Space.margin))
         .listRowSeparator(.hidden)
-    }
-}
-
-private extension View {
-    /// Swipes for the large result, which has no room for a "more" button.
-    func contextActions(panels: Panels, song: Song) -> some View {
-        swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button("More", systemImage: "ellipsis") { panels.show(.song(song, playlist: nil)) }.tint(.accent)
-        }
     }
 }
 
@@ -784,9 +782,13 @@ struct FoundListPage: View {
     @State private var ids: [String] = []
     @State private var problem: AppError?
     @State private var attempt = 0
-    @State private var saved: UUID?
 
     private var isArtist: Bool { item.detail == "Artist" }
+    /// The playlist this was saved as, also when that was on an earlier visit.
+    private var saved: UUID? {
+        guard let url = URL(string: item.link) else { return nil }
+        return library.data.playlists.first { $0.sourceURL == url }?.id
+    }
 
     var body: some View {
         List {
@@ -847,10 +849,10 @@ struct FoundListPage: View {
     }
 
     private func save() {
-        if let saved, library.playlist(saved) != nil { return app.open(.playlist(saved)) }
+        if let saved { return app.open(.playlist(saved)) }
         guard var list else { return }
         list.name = item.title
-        saved = library.finish(ImportService.job(from: list, url: URL(string: item.link)))
+        library.finish(ImportService.job(from: list, url: URL(string: item.link)))
         app.fillGenres()
         app.say("Added “\(item.title)”")
     }

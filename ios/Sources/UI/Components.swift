@@ -405,12 +405,13 @@ struct SongActions {
     func addToQueue() { keep(); app.addToQueue([song.id]) }
     func startRadio() { app.startRadio(from: song) }
     func toggleLike() { keep(); app.library.toggleLike(song.id) }
+    func openArtist() { app.openArtist(of: song) }
     func showDetails() { keep(); app.open(.song(song.id)) }
     func add(to playlist: Playlist) {
         keep()
         app.library.save([song.id])
         app.library.add([song.id], to: playlist.id)
-        app.say("Added to \(playlist.name)")
+        app.say(playlist.songIDs.contains(song.id) ? "Already in \(playlist.name)" : "Added to \(playlist.name)")
     }
     func addToNewPlaylist() {
         keep()
@@ -610,6 +611,7 @@ private struct SongPanel: View {
         }
         PanelRow(title: "Add to Playlist", symbol: "music.note.list") { choosing = true }
         PanelRow(title: "Start Radio", symbol: "dot.radiowaves.left.and.right", action: run { $0.startRadio() })
+        if !live.artist.isEmpty { PanelRow(title: "Go to Artist", symbol: "music.mic", action: run { $0.openArtist() }) }
         PanelRow(title: "Song Details", symbol: "info.circle", action: run { $0.showDetails() })
         PanelRow(title: "Copy Link", symbol: "link", action: run { $0.copyLink() })
         if let playlist {
@@ -748,7 +750,7 @@ struct ProblemView: View {
         } actions: {
             switch error {
             case .needsYouTubeKey, .badYouTubeKey, .needsSpotifySetup, .spotifyConfig:
-                Button("Open Settings") { app.open(.settings) }.buttonStyle(.borderedProminent)
+                Button("Open Settings") { app.open(.settings) }.buttonStyle(.bordered)
             default:
                 if let retry { Button("Try Again", action: retry).buttonStyle(.bordered) }
             }

@@ -50,7 +50,15 @@ struct Song: Codable, Identifiable, Hashable {
     }
     var thumbnail: URL? { art ?? videoID.flatMap { URL(string: "https://i.ytimg.com/vi/\($0)/mqdefault.jpg") } }
     /// Not every video has this one, so `thumbnail` stands by.
-    var largeThumbnail: URL? { art ?? videoID.flatMap { URL(string: "https://i.ytimg.com/vi/\($0)/maxresdefault.jpg") } }
+    var largeThumbnail: URL? {
+        guard let art else { return videoID.flatMap { URL(string: "https://i.ytimg.com/vi/\($0)/maxresdefault.jpg") } }
+        return Self.larger(art)
+    }
+    /// Lists use small covers. Spotify, SoundCloud, Apple and Deezer keep a larger one at a matching address.
+    static func larger(_ art: URL) -> URL {
+        let sizes = [("ab67616d00001e02", "ab67616d0000b273"), ("-t300x300.", "-t500x500."), ("/300x300", "/1000x1000"), ("/250x250-", "/1000x1000-")]
+        return URL(string: sizes.reduce(art.absoluteString) { $0.replacingOccurrences(of: $1.0, with: $1.1) }) ?? art
+    }
     var watchURL: URL {
         if let videoID { return URL(string: "https://www.youtube.com/watch?v=\(videoID)")! }
         return Net.url("https://www.youtube.com/results", ["search_query": "\(artist) \(title)"])

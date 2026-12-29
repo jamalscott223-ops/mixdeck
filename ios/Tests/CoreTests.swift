@@ -389,7 +389,8 @@ final class MatcherTests: XCTestCase {
             var bestScore = 0.0
             for s in songs {
                 let score = Matcher.score(track, VideoCandidate(id: s.id, title: s.title, channel: s.artist, duration: s.duration))
-                if score >= 0.85, score > bestScore { best = s; bestScore = score }
+                let extra = Set(Matcher.words(s.title)).subtracting(Matcher.words(track.title)).subtracting(Matcher.noise)
+                if score >= 0.85, extra.isEmpty, score > bestScore { best = s; bestScore = score }
             }
             XCTAssertEqual(Matcher.known(track, in: songs)?.id, best?.id, track.title)
         }
@@ -406,6 +407,8 @@ final class SavedDataTests: XCTestCase {
         s.unplayable = true
         s.taste = 2
         s.lyricsOffset = 1.5
+        s.video = "v"
+        s.art = URL(string: "https://example.com/cover.jpg")
         return s
     }
 

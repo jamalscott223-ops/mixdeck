@@ -431,6 +431,55 @@ final class ImportTests: XCTestCase {
         XCTAssertEqual(web.count("/artist/2/radio"), 1)
     }
 
+    func testDifferentSongsStayApart() {
+        let track = ImportedTrack(title: "Blinding Lights", artist: "The Weeknd", duration: 200)
+        let other = VideoCandidate(id: "x", title: "The Weeknd - Save Your Tears (Official Music Video)", channel: "TheWeekndVEVO", duration: 203)
+        XCTAssertLessThan(Matcher.score(track, other), Matcher.maybe, "Same artist and length, another song")
+        let longer = Song(id: "a", title: "Stay With Me", artist: "Band"), guests = Song(id: "b", title: "Stay (feat. Someone)", artist: "Band")
+        XCTAssertNil(Matcher.known(ImportedTrack(title: "Stay", artist: "Band"), in: [longer]))
+        XCTAssertEqual(Matcher.known(ImportedTrack(title: "Stay", artist: "Band"), in: [longer, guests])?.id, "b")
+        XCTAssertEqual(Matcher.identity(Song(id: "a", title: "On & On", artist: "Cartoon, Jéja, Daniel Levi")),
+                       Matcher.identity(Song(id: "b", title: "On & On (feat. Daniel Levi)", artist: "Cartoon, Jéja")))
+        XCTAssertNotEqual(Matcher.identity(Song(id: "a", title: "One (feat. X) [Remix]", artist: "B")), Matcher.identity(Song(id: "b", title: "One", artist: "B")))
+    }
+
+    @MainActor
+    func testBackPassesSongsThatCantPlay() {
+        let app = makeApp(songs: 3)
+        app.library.data.songs["s1"]?.unplayable = true
+        app.play(["s0", "s1", "s2"], startingAt: 2)
+        app.back()
+        XCTAssertEqual(app.queue.current?.songID, "s0")
+    }
+
+    func testLargerCovers() throws {
+        let covers = ["https://image-cdn-ak.spotifycdn.com/image/ab67616d00001e02abc": "https://image-cdn-ak.spotifycdn.com/image/ab67616d0000b273abc",
+                      "https://i1.sndcdn.com/artworks-1-t300x300.jpg": "https://i1.sndcdn.com/artworks-1-t500x500.jpg",
+                      "https://is1-ssl.mzstatic.com/a.jpg/300x300bb.jpg": "https://is1-ssl.mzstatic.com/a.jpg/1000x1000bb.jpg",
+                      "https://cdn-images.dzcdn.net/a/250x250-000000-80-0-0.jpg": "https://cdn-images.dzcdn.net/a/1000x1000-000000-80-0-0.jpg",
+                      "https://a.b/c.jpg": "https://a.b/c.jpg"]
+        for (small, large) in covers { XCTAssertEqual(Song.larger(try XCTUnwrap(URL(string: small))).absoluteString, large) }
+    }
+
+    @MainActor
+    func testSimilarSongsOnlyWhenAskedFor() async throws {
+        let app = makeApp(songs: 1)
+        let web = FakeWeb { url in
+            url.path.hasSuffix("/radio")
+                ? (200, #"{"data":[{"title":"Near","duration":180,"artist":{"name":"Someone"}}]}"#)
+                : (200, #"{"data":[{"id":1,"name":"Someone"}]}"#)
+        }
+        app.importer.send = web.send
+        app.playsSimilar = false
+        let song = try XCTUnwrap(app.library.librarySongs.first)
+        app.play(song)
+        XCTAssertTrue(app.queue.upNext.isEmpty)
+        app.playsSimilar = true
+        defer { app.playsSimilar = false }
+        for _ in 0..<100 where app.queue.upNext.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(app.queue.upNext.compactMap { app.library.song($0.songID)?.title }, ["Near"])
+    }
+
     func testSpreadsheetExportIsRead() {
         let list = TextList.parse("Track URI,Track Name,Artist Name(s),Duration (ms)\nx,\"Hello, World\",\"A,B\",61000\ny,Two,C,2000")
         XCTAssertEqual(list.map(\.title), ["Hello, World", "Two"])

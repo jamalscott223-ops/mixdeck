@@ -192,6 +192,8 @@ private struct PlayerPage: View {
                 radio
             }
             .padding(.horizontal, Space.margin).padding(.top, showsCover ? Space.xs : Space.l).padding(.bottom, Space.xxl)
+            // Pulling the page down closes it, like the bar above.
+            .onGeometryChange(for: Bool.self) { $0.frame(in: .scrollView).minY > 110 } action: { if $0 { app.showsNowPlaying = false } }
         }
     }
 
@@ -485,6 +487,7 @@ private struct DJPanel: View {
 
 struct DJSwitch: View {
     @Environment(AppModel.self) private var app
+    @Environment(Library.self) private var library
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -504,11 +507,16 @@ struct DJSwitch: View {
             }
         }
         .tint(.dj)
+        .disabled(needsSongs)
         .accessibilityIdentifier("autoDJSwitch")
     }
 
+    /// Sets are made from the library, so there is nothing to plan while it is empty.
+    private var needsSongs: Bool { app.dj == .off && library.data.library.isEmpty }
+
     private var status: String {
-        switch app.dj {
+        if needsSongs { return "Add songs to your library first." }
+        return switch app.dj {
         case .off: "Off. Only you change the queue."
         case .reviewing: "Waiting for you to start the set"
         case .running: "On. Adding songs from your sections."
@@ -531,6 +539,7 @@ struct QueuePage: View {
     @State private var editing = EditMode.inactive
 
     var body: some View {
+        @Bindable var app = app
         let next = app.queue.upNext
         VStack(spacing: 0) {
             controls(count: next.count)
@@ -549,6 +558,18 @@ struct QueuePage: View {
                     }
                 }
                 .listRowBackground(Color.clear)
+                if app.dj != .running {
+                    Section {
+                        Toggle(isOn: $app.playsSimilar) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Keep Playing Similar Songs")
+                                Text("Adds more when your queue runs out.").font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
+                        .tint(.accent)
+                    }
+                    .listRowBackground(Color.clear)
+                }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)

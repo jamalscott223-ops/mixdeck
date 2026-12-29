@@ -24,16 +24,18 @@ enum SpotifyReader {
 
         var found: [Int: ImportedTrack] = [:]
         var total = 0, seen = Set<Int>()
-        var lastNews = Date()
-        // The page gets 20 seconds to appear, then 8 seconds without a new row means the end or a problem.
-        while Date().timeIntervalSince(lastNews) < (seen.isEmpty ? 20 : 8) {
+        var quiet = 0
+        // The page gets 20 seconds to appear, then 8 seconds without a new row means the end or a problem. Counted in steps,
+        // not by the clock, so time the phone spent asleep doesn't count.
+        while quiet < (seen.isEmpty ? 110 : 44) {
             try await Task.sleep(for: .milliseconds(180))
+            quiet += 1
             guard let step = try? await view.callAsyncJavaScript(script, contentWorld: .defaultClient) as? [String: Any],
                   let rows = step["rows"] as? [[String: Any]] else { continue }
             total = max(total, (step["total"] as? NSNumber)?.intValue ?? 0)
             for row in rows {
                 guard let place = (row["row"] as? NSNumber)?.intValue, seen.insert(place).inserted else { continue }
-                lastNews = Date()
+                quiet = 0
                 guard let title = row["title"] as? String, !title.isEmpty else { continue }   // an episode or a file from someone's computer
                 let art = (row["art"] as? String)?.replacingOccurrences(of: "ab67616d00004851", with: "ab67616d00001e02")   // the 300-pixel cover
                 found[place] = ImportedTrack(title: title, artist: row["artist"] as? String ?? "", duration: (row["length"] as? String).flatMap(ResultsPage.seconds),

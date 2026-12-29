@@ -21,6 +21,8 @@ final class WebPlayer: NSObject {
     @ObservationIgnored var onRefused: (_ videoID: String, _ permanent: Bool) -> Void = { _, _ in }
     @ObservationIgnored var onDuration: (_ videoID: String, _ seconds: Double) -> Void = { _, _ in }
     @ObservationIgnored var onTime: (Double) -> Void = { _ in }
+    /// Next (true) or previous (false), pressed on the web page's own lock-screen controls.
+    @ObservationIgnored var onRemote: (_ next: Bool) -> Void = { _ in }
     @ObservationIgnored let webView: WKWebView
     @ObservationIgnored private var ready = false
     /// YouTube's script could not be loaded, so the page has to be loaded again.
@@ -42,6 +44,8 @@ final class WebPlayer: NSObject {
         webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 356, height: 200), configuration: config)
         super.init()
         config.userContentController.add(MessageRelay(self), name: "player")
+        config.userContentController.add(RemoteRelay(self), name: "remote")
+        config.userContentController.addUserScript(WKUserScript(source: Self.remoteButtons, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.isOpaque = false
@@ -172,6 +176,16 @@ final class WebPlayer: NSObject {
         }
     }
 
+    /// iOS may show the video's own lock-screen controls instead of Mixdeck's. This gives those a next and a previous button.
+    private static let remoteButtons = """
+    if (window !== window.top) document.addEventListener('playing', function() {
+      try {
+        navigator.mediaSession.setActionHandler('nexttrack', function() { webkit.messageHandlers.remote.postMessage('next'); });
+        navigator.mediaSession.setActionHandler('previoustrack', function() { webkit.messageHandlers.remote.postMessage('back'); });
+      } catch (e) {}
+    }, true);
+    """
+
     private static let page = """
     <!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
     <style>html,body{margin:0;height:100%;background:#000;overflow:hidden}#p,iframe{width:100%;height:100%;border:0;display:block}</style></head>
@@ -197,7 +211,7 @@ extension WebPlayer: WKNavigationDelegate, WKUIDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         // iOS closed the page to save memory. Rebuild it at the same spot.
         loadPage()
-        if let id = videoID { load(id, at: position, autoplay: false) }
+        if let id = videoID { load(id, at: position, autoplay: isPlaying) }
     }
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let url = action.request.url, url.scheme == "https" { UIApplication.shared.open(url) }
@@ -217,6 +231,19 @@ private final class MessageRelay: NSObject, WKScriptMessageHandler {
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any] else { return }
         owner?.receive(body)
+    }
+}
+
+/// Hears only the two lock-screen buttons, which come from the video's own frame.
+private final class RemoteRelay: NSObject, WKScriptMessageHandler {
+    weak var owner: WebPlayer?
+    init(_ owner: WebPlayer) { self.owner = owner }
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        switch message.body as? String {
+        case "next": owner?.onRemote(true)
+        case "back": owner?.onRemote(false)
+        default: break
+        }
     }
 }
 
