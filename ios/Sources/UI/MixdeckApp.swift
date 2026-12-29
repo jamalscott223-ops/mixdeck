@@ -4,6 +4,7 @@ import SwiftUI
 struct MixdeckApp: App {
     @State private var app = AppModel.shared
     @Environment(\.scenePhase) private var phase
+    @AppStorage(Appearance.key) private var appearance = Appearance.system
 
     var body: some Scene {
         WindowGroup {
@@ -12,6 +13,7 @@ struct MixdeckApp: App {
                 .environment(app.library)
                 .environment(app.player)
                 .tint(.accent)
+                .preferredColorScheme(appearance.scheme)
                 .onOpenURL { url in
                     guard url.host == "import", let link = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "url" })?.value else { return }
                     app.openImport(link)

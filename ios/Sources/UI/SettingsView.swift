@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     var body: some View {
         Form {
+            AppearanceSettings()
             YouTubeSettings()
             SpotifySettings()
             RadioSettings()
@@ -14,6 +15,44 @@ struct SettingsView: View {
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - Appearance
+
+/// Light, dark, or whatever the iPhone is set to.
+enum Appearance: String, CaseIterable, Identifiable {
+    case system, light, dark
+    static let key = "appearance"
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .system: "Automatic"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+    /// Nil follows the iPhone.
+    var scheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
+
+private struct AppearanceSettings: View {
+    @AppStorage(Appearance.key) private var appearance = Appearance.system
+    var body: some View {
+        Section {
+            Picker("Appearance", selection: $appearance) {
+                ForEach(Appearance.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+        } header: { Text("Appearance") } footer: {
+            Text("Automatic follows your iPhone’s light or dark setting.")
+        }
     }
 }
 

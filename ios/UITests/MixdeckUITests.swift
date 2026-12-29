@@ -103,6 +103,10 @@ final class MixdeckUITests: XCTestCase {
         app.buttons["Settings"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         shot("05 Settings")
+        app.segmentedControls.buttons["Dark"].tap()
+        XCTAssertTrue(app.segmentedControls.buttons["Dark"].isSelected)
+        shot("22 Settings dark")
+        app.segmentedControls.buttons["Automatic"].tap()
         app.navigationBars.buttons.firstMatch.tap()
 
         app.buttons["Import Playlist"].firstMatch.tap()
@@ -127,8 +131,7 @@ final class MixdeckUITests: XCTestCase {
     }
 
     func testDarkMode() {
-        launch()
-        XCUIDevice.shared.appearance = .dark
+        launch(["-appearance", "dark"])   // the same setting the Appearance switch saves
         shot("11 Home dark")
         playFromHome()
         openNowPlaying("Invincible")

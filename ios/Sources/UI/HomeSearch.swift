@@ -234,6 +234,7 @@ struct SearchView: View {
     @State private var isLoading = false
     @State private var problem: AppError?
     @State private var task: Task<Void, Never>?
+    @State private var hasKey = true
     /// Songs in the library that match, kept as IDs so a like or a new title shows straight away.
     @State private var local: [String] = []
 
@@ -257,6 +258,7 @@ struct SearchView: View {
             if new.isEmpty { task?.cancel(); isLoading = false }
         }
         .task(id: text) { await findLocal() }
+        .onAppear { hasKey = !(Keychain.get(.youtubeKey) ?? "").isEmpty }
         .autocorrectionDisabled()
     }
 
@@ -282,7 +284,14 @@ struct SearchView: View {
 
     @ViewBuilder private var recents: some View {
         if library.data.recentSearches.isEmpty {
-            ContentUnavailableView("Find a song", systemImage: "magnifyingglass", description: Text("Search YouTube, or paste a video link to play it.")).listRowSeparator(.hidden)
+            ContentUnavailableView {
+                Label("Find a song", systemImage: "magnifyingglass")
+            } description: {
+                Text(hasKey ? "Type a song or artist, or paste a YouTube link." : "Paste a YouTube link to play it. To search by name, add a free YouTube key once.")
+            } actions: {
+                if !hasKey { Button("Set Up Search") { app.open(.settings) }.buttonStyle(.borderedProminent) }
+            }
+            .listRowSeparator(.hidden)
         } else {
             Section {
                 ForEach(library.data.recentSearches, id: \.self) { r in
