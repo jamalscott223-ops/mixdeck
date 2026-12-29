@@ -110,7 +110,11 @@ private struct Tile: View {
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: Space.m) {
-                Image(systemName: symbol).font(.title2.weight(.medium)).foregroundStyle(color)
+                // Symbols differ in height. This one sets the height, so titles in neighbouring tiles line up.
+                Image(systemName: "square.and.arrow.down").hidden()
+                    .overlay { Image(systemName: symbol) }
+                    .font(.title2.weight(.medium)).foregroundStyle(color)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(.headline)
                     Text(detail).font(.footnote).foregroundStyle(.secondary)

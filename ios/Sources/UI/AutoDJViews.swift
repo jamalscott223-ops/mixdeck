@@ -384,7 +384,9 @@ private struct DJRunning: View {
                 .accessibilityElement(children: .combine)
                 if !on.isEmpty { SetShape(sections: on, current: app.currentSection?.id) }
                 HStack(spacing: Space.s) {
-                    Button("Skip to Next Section", systemImage: "forward.end") { app.skipSection() }
+                    Button { app.skipSection() } label: {
+                        Label { Text("Skip to Next Section") } icon: { Image(systemName: "forward.end").foregroundStyle(.dj) }
+                    }
                         .buttonStyle(.bordered).disabled(!app.canSkipSection)
                     Spacer(minLength: 0)
                     IconButton(title: "Edit Sections", symbol: "slider.horizontal.3") { app.open(.sections) }.buttonStyle(.borderless)

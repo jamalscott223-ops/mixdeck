@@ -41,6 +41,10 @@ final class AppModel {
     private(set) var isBuildingRadio = false
 
     @ObservationIgnored private var refusals = 0
+    /// Queue items YouTube has just refused, one after the other.
+    @ObservationIgnored private var refusedItems: [QueueItem] = []
+    /// YouTube is refusing everything, so nothing is skipped until something plays or the user picks a song.
+    @ObservationIgnored private var youTubeRefuses = false
     @ObservationIgnored private var isRefreshing = false
     @ObservationIgnored private var counted = false
     @ObservationIgnored private var rng = SystemRandomNumberGenerator()
@@ -82,7 +86,7 @@ final class AppModel {
     /// Counts real listening time, ignoring seeks.
     private func tick(_ now: Double) {
         let step = now - lastPosition
-        if step > 0, step < 2 { heard += step; refusals = 0 }
+        if step > 0, step < 2 { heard += step; clearRefusals() }
         lastPosition = now
     }
 
@@ -101,11 +105,12 @@ final class AppModel {
         if shuffled { list.shuffle(using: &rng); start = 0 }
         guard !list.isEmpty else { return }
         closeListen(skipped: true)
-        refusals = 0
+        clearRefusals()
         stopRadio()
         // Picking songs by hand is a manual choice, so an active set ends here.
         if dj == .running { setDJ(false) }
         queue.play(list, startingAt: start)
+        retryCurrent()
         startCurrent()
     }
     func play(_ song: Song) { play([song.id]) }
@@ -120,14 +125,23 @@ final class AppModel {
     }
     func skip() {
         closeListen(skipped: true)
-        refusals = 0
+        clearRefusals()
         if queue.advance(automatic: false) != nil { startCurrent() } else if extendSet() { queue.advance(automatic: false); startCurrent() } else { player.pause() }
     }
     func back() {
         if player.position > 4 || queue.index == 0 { player.seek(to: 0) }
         else if queue.goBack() != nil { startCurrent() }
     }
-    func jump(to item: QueueItem) { closeListen(skipped: true); if queue.jump(to: item.id) != nil { startCurrent() } }
+    func jump(to item: QueueItem) {
+        closeListen(skipped: true)
+        clearRefusals()
+        if queue.jump(to: item.id) != nil { retryCurrent(); startCurrent() }
+    }
+    private func clearRefusals() { refusals = 0; refusedItems = []; youTubeRefuses = false }
+    /// A song the user picks always gets another try, even if YouTube refused it before.
+    private func retryCurrent() {
+        if let song = currentSong, song.unplayable { library.edit(song.id) { $0.unplayable = false } }
+    }
     func shuffleQueue() { queue.shuffleUpNext(using: &rng) }
 
     private func startCurrent() {
@@ -141,7 +155,7 @@ final class AppModel {
     }
 
     private func songEnded() {
-        refusals = 0
+        clearRefusals()
         closeListen(skipped: false)
         if sleep == .endOfSong { setSleep(nil); return say("Sleep timer finished") }
         if queue.advance(automatic: true) != nil { startCurrent() }
@@ -158,15 +172,28 @@ final class AppModel {
     }
 
     private func refused(_ id: String, _ permanent: Bool) {
-        if permanent { library.edit(id) { $0.unplayable = true } }
-        guard let song = library.song(id) else { return }
-        if permanent { advanceAfterFailure(song) }
+        guard permanent, !youTubeRefuses, let song = library.song(id), let item = queue.current, item.songID == id else { return }
+        refusedItems.append(item)
+        // Three different songs in a row means YouTube is refusing this phone or network, not these songs.
+        if Set(refusedItems.map(\.songID)).count >= 3 { return stopForYouTube() }
+        library.edit(id) { $0.unplayable = true }
+        advanceAfterFailure(song)
+    }
+    /// Takes back the marks on songs that did nothing wrong, and returns to the one the user wanted.
+    private func stopForYouTube() {
+        for item in refusedItems { library.edit(item.songID) { $0.unplayable = false } }
+        let first = refusedItems.first
+        clearRefusals()
+        youTubeRefuses = true
+        guard let first, queue.jump(to: first.id) != nil else { return player.pause() }
+        player.show(first.songID, problem: "YouTube isn’t playing videos here right now. Try again later or on another network.")
+        say("YouTube isn’t playing videos right now")
     }
     private func advanceAfterFailure(_ song: Song) {
         refusals += 1
         // Stop after several in a row rather than racing through the whole queue.
         guard refusals < 5 else { say("Several songs in a row can’t play here."); return halt(on: song) }
-        say("Skipped “\(song.title)”: it can’t play outside YouTube")
+        say("Skipped “\(song.title)”: YouTube won’t play it here")
         if queue.advance(automatic: false) != nil { startCurrent() }
         else if extendSet(), queue.advance(automatic: false) != nil { startCurrent() }
         else { halt(on: song) }

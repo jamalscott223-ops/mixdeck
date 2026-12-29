@@ -80,6 +80,8 @@ final class WebPlayer: NSObject {
         run("\(autoplay ? "loadVideoById" : "cueVideoById")({videoId:'\(id)',startSeconds:\(start)})")
         if autoplay { startWatchdog() } else { watchdog?.cancel() }
     }
+    /// Shows a video without starting it, with the reason it isn't playing.
+    func show(_ id: String, problem: String) { load(id, autoplay: false); status = .failed(problem) }
     func play() {
         guard let id = videoID else { return }
         if case .failed = status { return load(id, at: position) }
@@ -143,10 +145,15 @@ final class WebPlayer: NSObject {
         case "error":
             guard let id = videoID else { return }
             watchdog?.cancel()
-            // 100: removed. 101 and 150: the owner blocks other apps. 2: bad ID.
-            let permanent = [2, 100, 101, 150].contains(Int(value))
-            status = .failed(permanent ? "Its owner doesn’t allow this video in other apps." : "YouTube couldn’t play this video (error \(Int(value))).")
-            onRefused(id, permanent)
+            // 2: bad ID. 100: removed or private. 101 and 150: the owner blocks other apps, but YouTube also sends 150
+            // when it wants to check that this isn't a bot, so one refusal doesn't prove anything about the video.
+            let code = Int(value)
+            switch code {
+            case 2, 100: status = .failed("This video was removed or is private.")
+            case 101, 150: status = .failed("YouTube won’t play this video here.")
+            default: status = .failed("YouTube couldn’t play this video (error \(code)).")
+            }
+            onRefused(id, [2, 100, 101, 150].contains(code))
         default: break
         }
     }

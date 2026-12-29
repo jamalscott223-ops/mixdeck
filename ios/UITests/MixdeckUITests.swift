@@ -5,6 +5,7 @@ import XCTest
 @MainActor
 final class MixdeckUITests: XCTestCase {
     private var app: XCUIApplication!
+    private var youTubeRefused = false
 
     override func setUp() async throws {
         continueAfterFailure = false
@@ -74,6 +75,14 @@ final class MixdeckUITests: XCTestCase {
         XCTAssertTrue(card.waitForExistence(timeout: 5))
         if !card.isHittable { app.swipeUp() }
         card.tap()
+        settle()
+    }
+
+    /// YouTube often refuses the build machines ("confirm you’re not a bot"). The app then tries two more songs,
+    /// stops, and goes back to the first one. Waits for that, or moves on when songs play.
+    private func settle() {
+        let words = "YouTube isn’t playing videos"   // the mini-player says it as its value
+        youTubeRefused = app.buttons.matching(NSPredicate(format: "value CONTAINS %@", words)).firstMatch.waitForExistence(timeout: 20)
     }
 
     // MARK: Screens
@@ -105,7 +114,7 @@ final class MixdeckUITests: XCTestCase {
         launch()
         playFromHome()
         _ = app.buttons["Pause"].firstMatch.waitForExistence(timeout: 5)
-        shot("07 Mini-player with video")
+        shot(youTubeRefused ? "07 Mini-player when YouTube refuses" : "07 Mini-player with video")
         openNowPlaying("Invincible")
         shot("08 Now Playing")
         app.segmentedControls.buttons["Queue"].tap()
@@ -118,8 +127,8 @@ final class MixdeckUITests: XCTestCase {
     }
 
     func testDarkMode() {
-        XCUIDevice.shared.appearance = .dark
         launch()
+        XCUIDevice.shared.appearance = .dark
         shot("11 Home dark")
         playFromHome()
         openNowPlaying("Invincible")
@@ -164,6 +173,7 @@ final class MixdeckUITests: XCTestCase {
         shot("17 Auto DJ running")
 
         // Turn it off and check that the queue is exactly what it was.
+        settle()
         pause()
         let queued = rowNames()
         XCTAssertFalse(queued.isEmpty)

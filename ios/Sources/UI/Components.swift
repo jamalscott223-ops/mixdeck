@@ -305,7 +305,7 @@ struct SongRow: View {
     }
 
     private var detail: String {
-        if song.unplayable { return "Can’t play outside YouTube" }
+        if song.unplayable { return "YouTube won’t play it here" }
         return [song.artist, note ?? song.duration.map(clock)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
