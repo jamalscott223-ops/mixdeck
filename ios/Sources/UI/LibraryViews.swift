@@ -8,6 +8,8 @@ struct LibraryView: View {
     @State private var naming = false
     @State private var name = ""
     @State private var deleting: Playlist?
+    @State private var deletingSmart: SmartPlaylist?
+    @State private var discarding: ImportJob?
 
     private var isNew: Bool { library.data.library.isEmpty && library.data.playlists.isEmpty && library.data.imports.isEmpty }
 
@@ -33,7 +35,20 @@ struct LibraryView: View {
             Button("Cancel", role: .cancel) {}
             Button("Create") { app.open(.playlist(library.createPlaylist(name))) }
         }
-        .confirmationDialog("Delete “\(deleting?.name ?? "")”?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible, presenting: deleting) { p in
+        .alert("Delete “\(deletingSmart?.name ?? "")”?", isPresented: isPresent($deletingSmart), presenting: deletingSmart) { s in
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) { library.data.smart.removeAll { $0.id == s.id } }
+        } message: { _ in
+            Text("Its songs stay in your library.")
+        }
+        .alert("Delete this import?", isPresented: isPresent($discarding), presenting: discarding) { job in
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) { library.deleteJob(job.id) }
+        } message: { _ in
+            Text("The matches found so far will be lost.")
+        }
+        .alert("Delete “\(deleting?.name ?? "")”?", isPresented: isPresent($deleting), presenting: deleting) { p in
+            Button("Cancel", role: .cancel) {}
             Button("Delete Playlist", role: .destructive) { library.deletePlaylist(p.id) }
         } message: { _ in
             Text("Its songs stay in your library.")
@@ -65,9 +80,7 @@ struct LibraryView: View {
         Section("Imports in Progress") {
             ForEach(library.data.imports) { job in
                 NavigationLink(value: AppModel.Route.importJob(job.id)) { ImportJobRow(job: job, isMatching: app.matching.contains(job.id)) }
-                    .swipeActions {
-                        Button("Discard", systemImage: "trash", role: .destructive) { library.deleteJob(job.id) }
-                    }
+                    .swipeActions(allowsFullSwipe: false) { Button("Delete", systemImage: "trash") { discarding = job }.tint(.red) }
             }
         }
     }
@@ -115,8 +128,8 @@ struct LibraryView: View {
                         Text(s.order.label).font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
-                .swipeActions {
-                    Button("Delete", systemImage: "trash", role: .destructive) { library.data.smart.removeAll { $0.id == s.id } }
+                .swipeActions(allowsFullSwipe: false) {
+                    Button("Delete", systemImage: "trash") { deletingSmart = s }.tint(.red)
                     Button("Edit", systemImage: "slider.horizontal.3") { app.open(.editSmart(s.id)) }
                 }
             }
@@ -223,6 +236,7 @@ struct SongsView: View {
 
     var body: some View {
         let songs = shown
+        let chosen = selection.isEmpty ? 0 : songs.reduce(0) { $0 + (selection.contains($1.id) ? 1 : 0) }
         List(selection: $selection) {
             if !songs.isEmpty, !editing.isEditing {
                 PlayShuffle(ids: songs.map(\.id)).listRowSeparator(.hidden).selectionDisabled()
@@ -240,7 +254,8 @@ struct SongsView: View {
         .searchable(text: $text, prompt: "Filter by title or artist")
         .toolbar { toolbar }
         .safeAreaInset(edge: .bottom, spacing: 0) { if editing.isEditing { actions } }
-        .confirmationDialog(removeQuestion, isPresented: $confirming, titleVisibility: .visible) {
+        .alert("\(removeLabel): \(countOfSongs(chosen))?", isPresented: $confirming) {
+            Button("Cancel", role: .cancel) {}
             Button(removeLabel, role: .destructive, action: remove)
         }
     }
@@ -304,7 +319,6 @@ struct SongsView: View {
     }
 
     private var removeLabel: String { kind == .all ? "Remove from Library" : kind == .liked ? "Unlike" : "Remove from History" }
-    private var removeQuestion: String { "\(removeLabel): \(countOfSongs(picked.count))?" }
     private func remove() {
         let ids = Set(picked)
         switch kind {

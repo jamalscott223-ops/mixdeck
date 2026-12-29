@@ -10,20 +10,18 @@ struct NowPlayingView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Button("Close", systemImage: "chevron.down") { app.showsNowPlaying = false }.labelStyle(.iconOnly).controlTarget()
+                IconButton(title: "Close", symbol: "chevron.down") { app.showsNowPlaying = false }
                 Spacer()
                 Text(app.dj == .running ? "Auto DJ · \(app.currentSection?.name ?? "Your queue")" : "Now Playing")
                     .font(.subheadline.weight(.semibold)).foregroundStyle(app.dj == .running ? AnyShapeStyle(.dj) : AnyShapeStyle(.secondary)).lineLimit(1)
                 Spacer()
-                if let song = app.currentSong {
-                    Menu { SongMenu(song: song) } label: { Image(systemName: "ellipsis").controlTarget() }.accessibilityLabel("More")
-                }
+                Color.clear.frame(width: 44, height: 44)   // keeps the title centred; a menu here would open over the video
             }
             .font(.title3).padding(.horizontal, 8)
             .dynamicTypeSize(...DynamicTypeSize.accessibility1)
 
             // Nothing may cover the video, so every control sits below it.
-            VideoSlot(isActive: true).frame(height: max(200, width * 9 / 16))
+            VideoSlot(place: .full).frame(height: max(200, width * 9 / 16))
 
             if let song = app.currentSong {
                 Picker("View", selection: $page) { ForEach(Page.allCases) { Text($0.rawValue).tag($0) } }
@@ -66,6 +64,7 @@ private struct PlayerPage: View {
                     }
                     .accessibilityLabel(song.liked ? "Unlike" : "Like")
                     .sensoryFeedback(.selection, trigger: song.liked)
+                    Menu { SongMenu(song: song) } label: { Image(systemName: "ellipsis").font(.title2).foregroundStyle(.secondary).controlTarget() }.accessibilityLabel("More")
                 }
                 if case .failed(let why) = player.status {
                     Label(why, systemImage: "exclamationmark.triangle").font(.callout).frame(maxWidth: .infinity, alignment: .leading)
@@ -88,15 +87,15 @@ private struct PlayerPage: View {
             }
             .accessibilityLabel("Repeat").accessibilityValue(app.queue.repeatMode == .off ? "Off" : app.queue.repeatMode == .all ? "All" : "One song")
             Spacer()
-            Button("Previous song", systemImage: "backward.fill") { app.back() }.controlTarget()
+            IconButton(title: "Previous song", symbol: "backward.fill") { app.back() }
             Spacer()
             PlayButton(size: .system(size: 44))
             Spacer()
-            Button("Next song", systemImage: "forward.fill") { app.skip() }.controlTarget()
+            IconButton(title: "Next song", symbol: "forward.fill") { app.skip() }
             Spacer()
-            Button("Shuffle what’s next", systemImage: "shuffle") { app.shuffleQueue(); app.say("Shuffled what’s next") }.foregroundStyle(.secondary).controlTarget().disabled(app.queue.upNext.count < 2)
+            IconButton(title: "Shuffle what’s next", symbol: "shuffle") { app.shuffleQueue(); app.say("Shuffled what’s next") }.foregroundStyle(.secondary).disabled(app.queue.upNext.count < 2)
         }
-        .labelStyle(.iconOnly).font(.title2).buttonStyle(.plain)
+        .font(.title2).buttonStyle(.plain)
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
@@ -159,11 +158,10 @@ private struct DJPanel: View {
             DJSwitch()
             switch app.dj {
             case .running:
-                HStack(spacing: 10) {
-                    Button("Less", systemImage: "hand.thumbsdown") { app.teach(more: false) }.accessibilityLabel("Less like this")
-                    Button("More", systemImage: "hand.thumbsup") { app.teach(more: true) }.accessibilityLabel("More like this")
-                    Spacer(minLength: 0)
-                    Button("Next Section") { app.skipSection() }.disabled(!app.canSkipSection)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { teaching; Spacer(minLength: 0); nextSection }
+                    VStack(alignment: .leading, spacing: 10) { HStack(spacing: 10) { teaching }; nextSection }
+                    VStack(alignment: .leading, spacing: 10) { teaching; nextSection }
                 }
                 .buttonStyle(.bordered).tint(.dj).font(.subheadline)
             case .reviewing: Button("Review the planned set") { app.tab = .dj; app.showsNowPlaying = false }.font(.subheadline).tint(.dj)
@@ -172,6 +170,13 @@ private struct DJPanel: View {
         }
         .padding(16)
         .background(Color.dj.opacity(0.12), in: .rect(cornerRadius: 16))
+    }
+    @ViewBuilder private var teaching: some View {
+        Button("Less", systemImage: "hand.thumbsdown") { app.teach(more: false) }.accessibilityLabel("Less like this").fixedSize()
+        Button("More", systemImage: "hand.thumbsup") { app.teach(more: true) }.accessibilityLabel("More like this").fixedSize()
+    }
+    private var nextSection: some View {
+        Button("Next Section") { app.skipSection() }.disabled(!app.canSkipSection).fixedSize()
     }
 }
 
@@ -198,8 +203,6 @@ struct QueuePage: View {
     @Environment(AppModel.self) private var app
     @Environment(Library.self) private var library
     @State private var editing = EditMode.inactive
-    @State private var naming = false
-    @State private var name = ""
 
     var body: some View {
         List {
@@ -208,9 +211,7 @@ struct QueuePage: View {
             }
             Section {
                 ForEach(app.queue.upNext) { item in
-                    if let song = library.song(item.songID) {
-                        SongRow(song: song, note: item.djSection.flatMap { id in library.data.sections.first { $0.id == id }?.name }) { app.jump(to: item) }
-                    }
+                    SongRow(song: library.songOrUnknown(item.songID), note: item.djSection.flatMap { id in library.data.sections.first { $0.id == id }?.name }) { app.jump(to: item) }
                 }
                 .onMove { app.queue.moveUpNext(from: $0, to: $1) }
                 .onDelete { offsets in let next = app.queue.upNext; app.queue.remove(Set(offsets.map { next[$0].id })) }
@@ -221,10 +222,10 @@ struct QueuePage: View {
                 HStack {
                     Text("Up Next")
                     Spacer()
-                    Button(editing.isEditing ? "Done" : "Edit") { withAnimation { editing = editing.isEditing ? .inactive : .active } }.disabled(app.queue.upNext.isEmpty)
+                    Button { withAnimation { editing = editing.isEditing ? .inactive : .active } } label: { Text(editing.isEditing ? "Done" : "Edit").controlTarget() }.disabled(app.queue.upNext.isEmpty)
                     Menu {
                         Button("Shuffle", systemImage: "shuffle") { app.shuffleQueue() }
-                        Button("Save as Playlist", systemImage: "music.note.list") { name = "Queue, \(Date().formatted(date: .abbreviated, time: .omitted))"; naming = true }
+                        Button("Save as Playlist", systemImage: "music.note.list") { saveAsPlaylist() }
                         Button("Clear Up Next", systemImage: "trash", role: .destructive) { app.queue.clearUpNext() }
                     } label: { Image(systemName: "ellipsis.circle").controlTarget() }
                     .accessibilityLabel("Queue options").disabled(app.queue.items.isEmpty)
@@ -234,15 +235,14 @@ struct QueuePage: View {
         }
         .listStyle(.plain)
         .environment(\.editMode, $editing)
-        .alert("Save Queue as Playlist", isPresented: $naming) {
-            TextField("Name", text: $name)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") {
-                var seen = Set<String>()
-                library.createPlaylist(name, songs: app.queue.items.map(\.songID).filter { seen.insert($0).inserted })
-                app.say("Saved to your playlists")
-            }
-        }
+    }
+
+    /// Saves straight away, because a naming alert would open over the video. Playlists can be renamed later.
+    private func saveAsPlaylist() {
+        var seen = Set<String>()
+        let title = "Queue, \(Date().formatted(date: .abbreviated, time: .omitted))"
+        library.createPlaylist(title, songs: app.queue.items.map(\.songID).filter { seen.insert($0).inserted })
+        app.say("Saved as “\(title)”")
     }
 }
 

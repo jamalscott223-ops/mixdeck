@@ -51,7 +51,8 @@ struct PlaylistView: View {
             Button("Cancel", role: .cancel) {}
             Button("Rename") { library.renamePlaylist(id, to: name) }
         }
-        .confirmationDialog("Delete “\(p.name)”?", isPresented: $confirming, titleVisibility: .visible) {
+        .alert("Delete “\(p.name)”?", isPresented: $confirming) {
+            Button("Cancel", role: .cancel) {}
             Button("Delete Playlist", role: .destructive) { dismiss(); library.deletePlaylist(id) }
         } message: {
             Text("Its songs stay in your library.")
@@ -60,12 +61,10 @@ struct PlaylistView: View {
 
     private func rows(_ list: [Entry]) -> some View {
         ForEach(list) { entry in
-            if let song = library.song(entry.songID) {
-                SongRow(song: song, playlist: id) {
-                    app.play(list.map(\.songID), startingAt: list.firstIndex { $0.id == entry.id } ?? 0)
-                }
-                .allowsHitTesting(!editing.isEditing)
+            SongRow(song: library.songOrUnknown(entry.songID), playlist: id) {
+                app.play(list.map(\.songID), startingAt: list.firstIndex { $0.id == entry.id } ?? 0)
             }
+            .allowsHitTesting(!editing.isEditing)
         }
         .onMove(perform: sort == .standard ? move : nil)
         .onDelete { offsets in
@@ -247,7 +246,8 @@ struct SmartEditor: View {
         .navigationTitle("Edit Smart Playlist")
         .navigationBarTitleDisplayMode(.inline)
         .onDisappear { edit { $0.name = Library.clean($0.name, fallback: "Smart Playlist") } }
-        .confirmationDialog("Delete “\(smart.name)”?", isPresented: $confirming, titleVisibility: .visible) {
+        .alert("Delete “\(smart.name)”?", isPresented: $confirming) {
+            Button("Cancel", role: .cancel) {}
             Button("Delete Smart Playlist", role: .destructive) {
                 app.paths[app.tab]?.removeAll { $0 == .smart(id) || $0 == .editSmart(id) }
                 library.data.smart.removeAll { $0.id == id }

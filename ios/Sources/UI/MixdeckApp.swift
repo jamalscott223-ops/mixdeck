@@ -34,10 +34,14 @@ struct MixdeckApp: App {
     }
 }
 
-/// Where the one YouTube video should be drawn right now.
+/// Where the one YouTube video should be drawn, in screen coordinates. Now Playing and the mini-player each
+/// report their own spot, so the one sliding away can't drag the video with it.
 @MainActor @Observable
 final class VideoPlacement {
-    var frame = CGRect(x: 0, y: 0, width: 200, height: 200)
+    var docked = CGRect(x: 0, y: 0, width: 200, height: 200)
+    var full: CGRect?
+    /// The root view's own corner, which sits below the status bar.
+    var origin = CGPoint.zero
 }
 
 struct RootView: View {
@@ -47,6 +51,11 @@ struct RootView: View {
     @State private var placement = VideoPlacement()
 
     private var showsVideo: Bool { app.currentSong != nil && (app.showsNowPlaying || player.isPlaying || player.needsTap) }
+
+    private var videoFrame: CGRect {
+        let spot = app.showsNowPlaying ? placement.full ?? placement.docked : placement.docked
+        return spot.offsetBy(dx: -placement.origin.x, dy: -placement.origin.y)
+    }
 
     var body: some View {
         @Bindable var app = app
@@ -67,14 +76,18 @@ struct RootView: View {
 
             // One player for the whole app: it moves between the mini-player and Now Playing without restarting.
             PlayerSurface(webView: player.webView)
-                .frame(width: max(200, placement.frame.width), height: max(200, placement.frame.height))
-                .offset(x: placement.frame.minX, y: placement.frame.minY)
+                .frame(width: max(200, videoFrame.width), height: max(200, videoFrame.height))
+                .offset(x: videoFrame.minX, y: videoFrame.minY)
                 .opacity(showsVideo ? 1 : 0)
                 .allowsHitTesting(showsVideo)
                 .accessibilityHidden(!showsVideo)
                 .zIndex(2)
         }
-        .coordinateSpace(.named("root"))
+        .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { placement.origin = $0 }
+        .onChange(of: app.showsNowPlaying) { _, open in
+            // Now Playing is drawn over the tabs, so a search field underneath would keep its keyboard up.
+            if open { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+        }
         .environment(placement)
         .animation(reduceMotion ? nil : .snappy(duration: 0.32), value: app.showsNowPlaying)
         .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: showsVideo)
@@ -87,7 +100,7 @@ struct RootView: View {
                 content().navigationDestination(for: AppModel.Route.self) { RouteView(route: $0) }
             }
             .overlay(alignment: .bottom) { ToastView() }
-            MiniPlayer(isActive: app.tab == id && !app.showsNowPlaying)
+            MiniPlayer(isActive: app.tab == id)
         }
         .tabItem { Label(title, systemImage: symbol) }
         .tag(id)
@@ -134,18 +147,29 @@ struct PlayerSurface: UIViewRepresentable {
 
 /// Marks the spot the video should fill.
 struct VideoSlot: View {
-    let isActive: Bool
+    enum Place { case docked, full }
+    let place: Place
+    var isActive = true
+    @Environment(AppModel.self) private var app
     @Environment(VideoPlacement.self) private var placement
     @State private var frame = CGRect.zero
 
     var body: some View {
         Color.black
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("root")) } action: { new in
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { new in
                 frame = new
-                if isActive { placement.frame = new }
+                report(new)
             }
-            .onChange(of: isActive, initial: true) { _, active in if active, frame != .zero { placement.frame = frame } }
+            .onChange(of: isActive, initial: true) { report(frame) }
             .accessibilityHidden(true)
+    }
+
+    private func report(_ new: CGRect) {
+        guard new != .zero else { return }
+        switch place {
+        case .docked: if isActive { placement.docked = new }
+        case .full: if app.showsNowPlaying { placement.full = new }
+        }
     }
 }
 
@@ -167,7 +191,7 @@ struct MiniPlayer: View {
 
     private func docked(_ song: Song) -> some View {
         HStack(spacing: 14) {
-            VideoSlot(isActive: isActive).frame(width: 200, height: 200)
+            VideoSlot(place: .docked, isActive: isActive).frame(width: 200, height: 200)
             VStack(alignment: .leading, spacing: 4) {
                 Spacer(minLength: 0)
                 titles(song)
@@ -176,9 +200,8 @@ struct MiniPlayer: View {
                 Spacer(minLength: 0)
                 HStack(spacing: 6) {
                     PlayButton(size: .title)
-                    Button("Next song", systemImage: "forward.fill") { app.skip() }.controlTarget()
+                    IconButton(title: "Next song", symbol: "forward.fill") { app.skip() }
                 }
-                .labelStyle(.iconOnly)
                 .font(.title3)
                 Spacer(minLength: 0)
             }

@@ -67,6 +67,21 @@ struct Cover: View {
     }
 }
 
+/// An icon whose whole 44-point square responds to a tap, not just the drawing.
+struct IconButton: View {
+    let title: String
+    let symbol: String
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) { Image(systemName: symbol).controlTarget() }.accessibilityLabel(title)
+    }
+}
+
+/// True while an item is set, for alerts about that item.
+func isPresent<T>(_ item: Binding<T?>) -> Binding<Bool> {
+    Binding(get: { item.wrappedValue != nil }, set: { if !$0 { item.wrappedValue = nil } })
+}
+
 struct PlayButton: View {
     let size: Font
     @Environment(AppModel.self) private var app
@@ -114,7 +129,14 @@ struct SongRow: View {
         .opacity(song.unplayable ? 0.55 : 1)
         .contextMenu { SongMenu(song: song, playlist: playlist) }
         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 8))
-        .swipeActions(edge: .leading) { Button("Queue", systemImage: "text.append") { app.addToQueue([song.id]) }.tint(.accent) }
+        .swipeActions(edge: .leading) { 
+            Button("Queue", systemImage: "text.append") {
+                // A search result is not stored yet, and the queue can only play songs it can look up.
+                if app.library.song(song.id) == nil { app.library.data.songs[song.id] = song }
+                app.addToQueue([song.id])
+            }
+            .tint(.accent)
+        }
     }
 
     private var detail: String {

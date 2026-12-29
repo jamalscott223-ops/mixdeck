@@ -41,6 +41,7 @@ final class AppModel {
     private(set) var isBuildingRadio = false
 
     @ObservationIgnored private var refusals = 0
+    @ObservationIgnored private var isRefreshing = false
     @ObservationIgnored private var counted = false
     @ObservationIgnored private var rng = SystemRandomNumberGenerator()
     @ObservationIgnored private var toastTask: Task<Void, Never>?
@@ -164,11 +165,15 @@ final class AppModel {
     private func advanceAfterFailure(_ song: Song) {
         refusals += 1
         // Stop after several in a row rather than racing through the whole queue.
-        guard refusals < 5 else { say("Several songs in a row can’t play here."); return player.pause() }
+        guard refusals < 5 else { say("Several songs in a row can’t play here."); return halt(on: song) }
         say("Skipped “\(song.title)”: it can’t play outside YouTube")
         if queue.advance(automatic: false) != nil { startCurrent() }
         else if extendSet(), queue.advance(automatic: false) != nil { startCurrent() }
-        else { player.pause() }
+        else { halt(on: song) }
+    }
+    /// Stops without leaving an earlier video loaded behind the title of a song that can’t play.
+    private func halt(on song: Song) {
+        if player.videoID == song.id { player.pause() } else { player.stop() }
     }
 
     // MARK: Auto DJ
@@ -346,21 +351,50 @@ final class AppModel {
         genreTask = Task { [weak self] in
             defer { self?.genreTask = nil }
             while !Task.isCancelled, let self {
-                let next = self.library.librarySongs.first { $0.genre == nil && !$0.artist.isEmpty && !self.library.data.genreChecked.contains(MusicBrainz.mainArtist($0.artist).lowercased()) }
-                guard let name = next.map({ MusicBrainz.mainArtist($0.artist) }) else { return }
-                let found: MusicBrainz.Artist?
-                do { found = try await MusicBrainz.shared.artist(name) } catch { return }   // busy or offline: try again next launch
-                self.library.data.genreChecked.insert(name.lowercased())
-                guard let genre = MusicBrainz.genre(from: found?.tags) else { continue }
-                for s in self.library.librarySongs where s.genre == nil && MusicBrainz.mainArtist(s.artist).lowercased() == name.lowercased() {
-                    self.library.edit(s.id) { $0.genre = genre; if $0.energy == nil { $0.energy = DJPlanner.estimatedEnergy(genre: genre) } }
+                let checked = self.library.data.genreChecked
+                var todo: [String: (name: String, ids: [String])] = [:]
+                for s in self.library.librarySongs where s.genre == nil && !s.artist.isEmpty {
+                    let name = MusicBrainz.mainArtist(s.artist), key = name.lowercased()
+                    if !checked.contains(key) { todo[key, default: (name: name, ids: [])].ids.append(s.id) }
                 }
+                if todo.isEmpty { return }
+                // Applied in batches, because every change redraws lists and saves the library.
+                var done: [GenreResult] = []
+                for (key, artist) in todo {
+                    do {
+                        let found = try await MusicBrainz.shared.artist(artist.name)
+                        done.append(GenreResult(key: key, genre: MusicBrainz.genre(from: found?.tags), ids: artist.ids))
+                    } catch { return self.apply(done) }   // busy or offline: try again later
+                    if done.count == 25 { self.apply(done); done = [] }
+                }
+                self.apply(done)
             }
         }
     }
 
+    private struct GenreResult { let key: String; let genre: String?; let ids: [String] }
+
+    private func apply(_ results: [GenreResult]) {
+        guard !results.isEmpty else { return }
+        var data = library.data
+        for artist in results {
+            data.genreChecked.insert(artist.key)
+            guard let genre = artist.genre else { continue }
+            for id in artist.ids {
+                guard var s = data.songs[id], s.genre == nil else { continue }
+                s.genre = genre
+                if s.energy == nil { s.energy = DJPlanner.estimatedEnergy(genre: genre) }
+                data.songs[id] = s
+            }
+        }
+        library.data = data
+    }
+
     /// YouTube asks apps not to keep its details for more than 30 days without checking them again.
     func refreshOldDetails() async {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
         let old = library.data.songs.values.filter { $0.refreshedAt < Date().addingTimeInterval(-25 * 86400) }.map(\.id)
         guard !old.isEmpty, importer.youtube.key() != nil, let fresh = try? await importer.youtube.videos(old) else { return }
         for id in old {

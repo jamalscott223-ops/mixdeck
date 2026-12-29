@@ -54,7 +54,7 @@ struct AutoDJView: View {
     }
     private var summary: String {
         let seconds = app.plan.flatMap(\.items).reduce(0) { $0 + (library.song($1.songID)?.plannedDuration ?? 0) }
-        return "\(app.plannedCount) songs, about \(spokenLength(seconds))"
+        return "\(countOfSongs(app.plannedCount)), about \(spokenLength(seconds))"
     }
 }
 
@@ -118,13 +118,14 @@ private struct SectionRow: View {
 
 struct SectionsList: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
     @State private var editing = EditMode.inactive
     var body: some View {
         List {
             DJSetup()
             switch app.dj {
-            case .reviewing: Section { Button("Plan Again With These Sections") { app.replan(); app.paths[app.tab]?.removeLast() } } footer: { Text("Replaces the planned set, including your edits to it.") }
-            case .running: Section { Button("Rebuild the Rest of the Set") { app.refreshSet(); app.paths[app.tab]?.removeLast() } } footer: { Text("Songs you queued yourself stay.") }
+            case .reviewing: Section { Button("Plan Again With These Sections") { app.replan(); dismiss() } } footer: { Text("Replaces the planned set, including your edits to it.") }
+            case .running: Section { Button("Rebuild the Rest of the Set") { app.refreshSet(); dismiss() } } footer: { Text("Songs you queued yourself stay.") }
             case .off: EmptyView()
             }
         }
@@ -139,6 +140,7 @@ struct SectionEditor: View {
     @Environment(AppModel.self) private var app
     @Environment(Library.self) private var library
     @Environment(\.dismiss) private var dismiss
+    @State private var confirming = false
 
     private var index: Int? { library.data.sections.firstIndex { $0.id == id } }
     private func bind<T>(_ key: WritableKeyPath<DJSection, T>, _ fallback: T) -> Binding<T> {
@@ -182,7 +184,11 @@ struct SectionEditor: View {
             } header: { Text("Familiar or new") } footer: { Text("Familiar means liked or played at least twice. New means songs in your library you haven’t got to know yet.") }
             Section {
                 LabeledContent("Songs that fit", value: "\(library.librarySongs.filter { !$0.unplayable && DJPlanner.matches($0, genre: section.genre) }.count)")
-                Button("Delete Section", role: .destructive) { library.data.sections.removeAll { $0.id == id }; dismiss() }
+                Button("Delete Section", role: .destructive) { confirming = true }
+                    .alert("Delete “\(section.name)”?", isPresented: $confirming) {
+                        Button("Cancel", role: .cancel) {}
+                        Button("Delete", role: .destructive) { dismiss(); library.data.sections.removeAll { $0.id == id } }
+                    }
             }
         }
         .navigationTitle(section.name.isEmpty ? "Section" : section.name)
@@ -259,9 +265,7 @@ private struct DJRunning: View {
         } footer: { Text("Turning Auto DJ off keeps the queue as it is and stops adding songs.") }
         Section("Up Next") {
             ForEach(app.queue.upNext) { item in
-                if let song = library.song(item.songID) {
-                    SongRow(song: song, note: sectionName(item)) { app.jump(to: item) }
-                }
+                SongRow(song: library.songOrUnknown(item.songID), note: sectionName(item)) { app.jump(to: item) }
             }
             .onMove { app.queue.moveUpNext(from: $0, to: $1) }
             .onDelete { offsets in let next = app.queue.upNext; app.queue.remove(Set(offsets.map { next[$0].id })) }

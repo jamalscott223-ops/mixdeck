@@ -208,7 +208,7 @@ final class PlaylistReader: NSObject, WKScriptMessageHandler {
         """
         let timeout = Task { [weak self] in
             try? await Task.sleep(for: .seconds(15))
-            if !Task.isCancelled { self?.finish(.success([])) }
+            if !Task.isCancelled { self?.finish(.failure(AppError.message("YouTube took too long to answer. Try again."))) }
         }
         defer { timeout.cancel() }
         let ids = try await withCheckedThrowingContinuation { (c: CheckedContinuation<[String], Error>) in

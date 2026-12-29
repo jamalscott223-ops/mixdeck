@@ -101,6 +101,7 @@ private struct SpotifySettings: View {
             KeyField(item: .spotifyClientID, name: "Client ID") {
                 // A sign-in belongs to the Client ID it was made with.
                 app.spotify.signOut()
+                problem = nil
                 refresh()
             }
             if hasID { account }
@@ -137,10 +138,10 @@ private struct SpotifySettings: View {
     private func refresh() {
         hasID = !(app.spotify.clientID ?? "").isEmpty
         signedIn = app.spotify.isSignedIn
-        problem = nil
     }
 
     private func signIn() {
+        app.player.pause()   // the sign-in page covers the video
         isWorking = true
         problem = nil
         Task {
@@ -180,22 +181,25 @@ private struct BackupSettings: View {
         Section {
             if let file { ShareLink(item: file) { Label("Save or Send Backup", systemImage: "square.and.arrow.up") } }
             else { Button("Create Backup", systemImage: "doc.badge.plus", action: create) }
-            Button("Restore from Backup", systemImage: "arrow.counterclockwise") { picks = true }
+            Button("Restore from Backup", systemImage: "arrow.counterclockwise") {
+                app.player.pause()   // the file picker covers the video
+                picks = true
+            }
+            .fileImporter(isPresented: $picks, allowedContentTypes: [.json]) { result in
+                problem = nil
+                switch result {
+                case .success(let url): chosen = url; confirms = true
+                case .failure(let error): problem = error.localizedDescription
+                }
+            }
+            .alert("Replace your library?", isPresented: $confirms) {
+                Button("Cancel", role: .cancel) { chosen = nil }
+                Button("Replace", role: .destructive, action: restore)
+            } message: { Text("Everything in Mixdeck now will be replaced by the backup, and playback will stop.") }
             if let problem { Label(problem, systemImage: "exclamationmark.triangle").font(.footnote) }
         } header: { Text("Backup") } footer: {
             Text("Includes your songs, playlists, sections and history. Keys and sign-ins are left out. Deleting the app deletes your library, so keep a copy in Files.")
         }
-        .fileImporter(isPresented: $picks, allowedContentTypes: [.json]) { result in
-            problem = nil
-            switch result {
-            case .success(let url): chosen = url; confirms = true
-            case .failure(let error): problem = error.localizedDescription
-            }
-        }
-        .alert("Replace your library?", isPresented: $confirms) {
-            Button("Cancel", role: .cancel) { chosen = nil }
-            Button("Replace", role: .destructive, action: restore)
-        } message: { Text("Everything in Mixdeck now will be replaced by the backup, and playback will stop.") }
     }
 
     private func create() {
@@ -225,13 +229,14 @@ private struct TasteSettings: View {
 
     var body: some View {
         Section {
-            Button("Reset What Auto DJ Learned", role: .destructive) { confirms = true }.disabled(isEmpty)
+            Button("Reset What Auto DJ Learned", role: .destructive) { confirms = true }
+                .disabled(isEmpty)
+                .alert("Reset what Auto DJ learned?", isPresented: $confirms) {
+                    Button("Cancel", role: .cancel) {}
+                    Button("Reset", role: .destructive) { reset() }
+                }
         } header: { Text("Auto DJ") } footer: {
             Text(isEmpty ? "Auto DJ hasn’t learned anything yet. Tap More or Less while it plays." : "Forgets every More and Less. Your likes and history stay.")
-        }
-        .alert("Reset what Auto DJ learned?", isPresented: $confirms) {
-            Button("Cancel", role: .cancel) {}
-            Button("Reset", role: .destructive) { reset() }
         }
     }
 

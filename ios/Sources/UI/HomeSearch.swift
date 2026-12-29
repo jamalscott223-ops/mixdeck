@@ -63,7 +63,7 @@ struct HomeView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(library.data.playlists.prefix(12)) { p in
-                        Button { app.open(.playlist(p.id)) } label: { Card(title: p.name, detail: "\(p.songIDs.count) songs") { Cover(songs: library.songs(Array(p.songIDs.prefix(4))), width: 168) } }
+                        Button { app.open(.playlist(p.id)) } label: { Card(title: p.name, detail: countOfSongs(p.songIDs.count)) { Cover(songs: library.songs(Array(p.songIDs.prefix(4))), width: 168) } }
                             .buttonStyle(.plain)
                     }
                 }
@@ -80,7 +80,7 @@ private struct ShelfTitle: View {
         HStack(alignment: .firstTextBaseline) {
             Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
             Spacer()
-            Button("See All", action: all).font(.subheadline).accessibilityLabel("See all, \(title)")
+            Button(action: all) { Text("See All").controlTarget() }.font(.subheadline).accessibilityLabel("See all, \(title)")
         }
         .padding(.horizontal, 20)
     }
@@ -135,8 +135,9 @@ struct SearchView: View {
 
     var body: some View {
         List {
+            let found = local
             if text.isEmpty { recents }
-            if !local.isEmpty { Section("In Your Library") { ForEach(local) { s in SongRow(song: s) { app.play(s) } } } }
+            if !found.isEmpty { Section("In Your Library") { ForEach(found) { s in SongRow(song: s) { app.play(s) } } } }
             if isLoading {
                 HStack { Spacer(); ProgressView("Searching YouTube"); Spacer() }.listRowSeparator(.hidden).padding(.vertical, 32)
             } else if let problem {
@@ -179,6 +180,7 @@ struct SearchView: View {
         let q = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
         task?.cancel()
+        isLoading = false
         problem = nil
         results = []
         let link = ImportLink.parse(q)

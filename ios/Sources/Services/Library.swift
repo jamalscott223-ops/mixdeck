@@ -29,14 +29,16 @@ final class Library {
 
     @ObservationIgnored private let file: URL
     @ObservationIgnored private var saving: Task<Void, Never>?
+    /// Saves run here one at a time, so an older copy never lands after a newer one.
+    @ObservationIgnored private let disk = DispatchQueue(label: "app.mixdeck.library", qos: .utility)
 
     init(file: URL? = nil) {
         let url = file ?? URL.applicationSupportDirectory.appending(path: "library.json")
         self.file = url
         var loaded = Snapshot()
         var problem = false
-        if let raw = try? Data(contentsOf: url) {
-            do { loaded = try JSONDecoder().decode(Snapshot.self, from: raw) }
+        if FileManager.default.fileExists(atPath: url.path) {
+            do { loaded = try JSONDecoder().decode(Snapshot.self, from: Data(contentsOf: url)) }
             catch {
                 problem = true
                 try? FileManager.default.moveItem(at: url, to: url.deletingLastPathComponent().appending(path: "library-unreadable-\(Int(Date().timeIntervalSince1970)).json"))
@@ -47,26 +49,44 @@ final class Library {
     }
 
     private func scheduleSave() {
-        saving?.cancel()
+        guard saving == nil else { return }
         saving = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(600))
-            if !Task.isCancelled { self?.saveNow() }
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self else { return }
+            self.saving = nil
+            let copy = self.data, target = self.file
+            self.disk.async {
+                let ok = Library.write(copy, to: target)
+                Task { @MainActor in self.saveFinished(ok) }
+            }
         }
     }
 
-    func saveNow() {
-        saving?.cancel()
+    private func saveFinished(_ ok: Bool) { if saveProblem == ok { saveProblem = !ok } }
+
+    private nonisolated static func write(_ data: Snapshot, to file: URL) -> Bool {
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(data).write(to: file, options: .atomic)
-            if saveProblem { saveProblem = false }
-        } catch { saveProblem = true }
+            return true
+        } catch { return false }
+    }
+
+    /// Saves before returning, for when the app is about to be suspended.
+
+    func saveNow() {
+        saving?.cancel()
+        saving = nil
+        let copy = data, target = file
+        saveFinished(disk.sync { Library.write(copy, to: target) })
     }
 
     // MARK: Songs
 
     func song(_ id: String) -> Song? { data.songs[id] }
-    func songs(_ ids: [String]) -> [Song] { ids.compactMap { data.songs[$0] } }
+    func songs(_ ids: [String]) -> [Song] { let all = data.songs; return ids.compactMap { all[$0] } }
+    /// Always gives a list something to show, even if an entry is damaged.
+    func songOrUnknown(_ id: String) -> Song { data.songs[id] ?? Song(id: id, title: "Unknown song", artist: "") }
     var librarySongs: [Song] { songs(data.library) }
     func isSaved(_ id: String) -> Bool { data.library.contains(id) }
 

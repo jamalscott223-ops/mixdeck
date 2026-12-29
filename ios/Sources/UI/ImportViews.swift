@@ -200,6 +200,7 @@ struct ImportView: View {
     }
 
     private func signInThenRetry() {
+        app.player.pause()   // the sign-in page covers the video
         task?.cancel()
         task = Task {
             do {
@@ -248,6 +249,7 @@ struct ImportReview: View {
     let jobID: UUID
     @Environment(AppModel.self) private var app
     @Environment(Library.self) private var library
+    @Environment(\.dismiss) private var dismiss
     @State private var filter = Filter.all
     @State private var run = 0
     @State private var confirmsDelete = false
@@ -257,7 +259,7 @@ struct ImportReview: View {
         if let job = library.job(jobID) {
             content(job)
         } else {
-            ContentUnavailableView("Import finished", systemImage: "checkmark.circle", description: Text("The playlist is in your library."))
+            ContentUnavailableView("This import is closed", systemImage: "checkmark.circle", description: Text("Anything you added is in your library."))
         }
     }
 
@@ -287,15 +289,15 @@ struct ImportReview: View {
         } message: { Text("The matches found so far will be lost. Playlists you already added stay.") }
         .alert("Add without the rest?", isPresented: $confirmsAdd) {
             Button("Cancel", role: .cancel) {}
-            Button("Add \(job.playable.count) Songs") { finish() }
-        } message: { Text("\(job.rows.count - job.playable.count) songs have no video yet and won’t be added.") }
+            Button("Add Playlist") { finish() }
+        } message: { Text("\(countOfSongs(job.count(.waiting) + job.count(.missing))) without a video won’t be added.") }
     }
 
     private func summary(_ job: ImportJob) -> some View {
         Section {
             TextField("Playlist name", text: Binding(get: { library.job(jobID)?.name ?? "" }, set: rename)).font(.title3.bold())
             VStack(alignment: .leading, spacing: 8) {
-                Text("\(job.rows.count) songs from \(job.source)").foregroundStyle(.secondary)
+                Text("\(countOfSongs(job.rows.count)) from \(job.source)").foregroundStyle(.secondary)
                 if !job.isMatchingDone, !needsGoAhead(job) {
                     ProgressView(value: Double(job.rows.count - job.count(.waiting)), total: Double(max(1, job.rows.count))) {
                         Text(isMatching ? "Matching songs to YouTube" : "Matching paused")
@@ -405,8 +407,8 @@ struct ImportReview: View {
     }
 
     private func delete() {
+        dismiss()
         library.deleteJob(jobID)
-        app.replace(.importJob(jobID), with: .importStart)
     }
 }
 
