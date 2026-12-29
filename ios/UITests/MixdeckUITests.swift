@@ -193,6 +193,26 @@ final class MixdeckUITests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'More for '")).allElementsBoundByIndex.map(\.label)
     }
 
+    // MARK: Search without a key, live from YouTube
+
+    func testSearchWithoutAKey() {
+        launch()
+        tab("Search")
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("DEAF KEV Invincible\n")
+        XCTAssertTrue(app.navigationBars["YouTube"].waitForExistence(timeout: 5), "Searching should open YouTube’s page")
+        let video = app.webViews.links.matching(NSPredicate(format: "label CONTAINS[c] 'Invincible'")).firstMatch
+        let found = video.waitForExistence(timeout: 40)
+        shot("23 Search on YouTube")
+        XCTAssertTrue(found, "YouTube’s results should list the song")
+        video.tap()
+        XCTAssertTrue(app.buttons["Next song"].firstMatch.waitForExistence(timeout: 20), "The video should open in Mixdeck’s player")
+        XCTAssertTrue(app.navigationBars["YouTube"].exists, "The results should stay open")
+        shot("24 Playing from search")
+    }
+
     // MARK: Import, live from YouTube
 
     /// Google's public "Year In Search" playlist, eight videos when this was written.

@@ -13,6 +13,8 @@ final class AppModel {
         case playlist(UUID), smart(UUID), editSmart(UUID), songs, liked, history, stats, settings
         case importStart, importJob(UUID), importRow(job: UUID, row: UUID)
         case sections, section(UUID), addToPlan(UUID), addToPlaylist(UUID), song(String)
+        /// YouTube's own search page. `youtubeFor` chooses the video for one imported song.
+        case youtube(String), youtubeFor(job: UUID, row: UUID, words: String)
     }
 
     static let shared = AppModel(library: Library(file: demoFile), player: WebPlayer())
@@ -481,6 +483,13 @@ final class AppModel {
         row.chosen = v
         row.state = .matched
         replace(row, in: id)
+    }
+    /// Goes back to the import once a video was chosen on YouTube's page.
+    func closeYouTubePick() {
+        guard var path = paths[tab], case .youtubeFor = path.last else { return }
+        path.removeLast()
+        if case .importRow = path.last { path.removeLast() }
+        paths[tab] = path
     }
     func skipRow(_ rowID: UUID, in id: UUID) {
         guard var row = library.job(id)?.rows.first(where: { $0.id == rowID }) else { return }

@@ -298,6 +298,17 @@ final class LinkTests: XCTestCase {
         if case .shortLink = ImportLink.parse("https://spotify.link/abc") {} else { XCTFail() }
     }
 
+    func testVideoOpenedOnYouTubesPage() throws {
+        func video(_ s: String) throws -> String? { ImportLink.openedVideo(try XCTUnwrap(URL(string: s))) }
+        XCTAssertEqual(try video("https://m.youtube.com/watch?v=J2X5mJ3HDYE&list=RDJ2X5mJ3HDYE&start_radio=1"), "J2X5mJ3HDYE")
+        XCTAssertEqual(try video("https://www.youtube.com/shorts/J2X5mJ3HDYE"), "J2X5mJ3HDYE")
+        XCTAssertEqual(try video("https://youtu.be/J2X5mJ3HDYE?si=x"), "J2X5mJ3HDYE")
+        XCTAssertNil(try video("https://m.youtube.com/results?search_query=watch"))
+        XCTAssertNil(try video("https://m.youtube.com/@NoCopyrightSounds"))
+        XCTAssertNil(try video("https://example.com/watch?v=J2X5mJ3HDYE"))
+        XCTAssertNil(try video("https://m.youtube.com/watch?v=bad')"))
+    }
+
     func testRejectsOtherText() {
         for s in ["", "hello", "https://example.com/playlist/1", "https://evil.com/?u=youtube.com", "file:///etc/passwd", "https://youtu.be/bad"] {
             XCTAssertNil(ImportLink.parse(s), s)

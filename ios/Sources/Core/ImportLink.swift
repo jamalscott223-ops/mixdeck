@@ -44,6 +44,20 @@ enum ImportLink: Equatable {
         }
     }
 
+    /// The video a YouTube page address shows, even when the address also names a mix or playlist.
+    static func openedVideo(_ url: URL) -> String? {
+        guard var host = url.host?.lowercased() else { return nil }
+        for prefix in ["www.", "m."] where host.hasPrefix(prefix) { host = String(host.dropFirst(prefix.count)) }
+        let path = url.pathComponents.filter { $0 != "/" }
+        if host == "youtu.be" { return path.first.flatMap(videoID) }
+        guard host == "youtube.com" || host == "music.youtube.com" else { return nil }
+        switch path.first {
+        case "watch": return URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "v" }?.value.flatMap(videoID)
+        case "shorts", "live": return path.count > 1 ? videoID(path[1]) : nil
+        default: return nil
+        }
+    }
+
     private static func id(_ s: String) -> String? {
         !s.isEmpty && s.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") } ? s : nil
     }

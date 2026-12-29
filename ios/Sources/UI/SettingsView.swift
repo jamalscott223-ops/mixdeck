@@ -185,15 +185,15 @@ private struct YouTubeSettings: View {
     var body: some View {
         Section {
             if !hasKey { Guide(title: "How to get a free key", steps: Self.steps) }
-            KeyField(item: .youtubeKey, name: "YouTube key", use: "Searching and matching songs") {
+            KeyField(item: .youtubeKey, name: "YouTube key", use: "Finding imported songs automatically") {
                 SearchBudget.reset()
                 refresh()
                 if hasKey { test() } else { check = .none }
             }
             result
             if hasKey { LabeledContent("Searches left today", value: "\(SearchBudget.left) of \(SearchBudget.daily)") }
-        } header: { Text("YouTube Search") } footer: {
-            Text("Lets you search, and finds the songs in Spotify playlists and pasted lists. You don’t need it to import YouTube links.")
+        } header: { Text("YouTube Key (Optional)") } footer: {
+            Text("Optional. You can search and import YouTube links without it. With a key, results show inside Mixdeck, and songs from Spotify playlists and pasted lists are found for you.")
         }
         .onAppear(perform: refresh)
     }

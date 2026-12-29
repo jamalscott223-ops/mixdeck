@@ -234,7 +234,6 @@ struct SearchView: View {
     @State private var isLoading = false
     @State private var problem: AppError?
     @State private var task: Task<Void, Never>?
-    @State private var hasKey = true
     /// Songs in the library that match, kept as IDs so a like or a new title shows straight away.
     @State private var local: [String] = []
 
@@ -258,7 +257,6 @@ struct SearchView: View {
             if new.isEmpty { task?.cancel(); isLoading = false }
         }
         .task(id: text) { await findLocal() }
-        .onAppear { hasKey = !(Keychain.get(.youtubeKey) ?? "").isEmpty }
         .autocorrectionDisabled()
     }
 
@@ -271,15 +269,22 @@ struct SearchView: View {
             }
         } else if let problem {
             ProblemView(error: problem) { search() }.listRowSeparator(.hidden)
+            onYouTube("Search on YouTube Instead")
         } else if searched == text, results.isEmpty {
             ContentUnavailableView.search(text: text).listRowSeparator(.hidden)
+            onYouTube("Search on YouTube Instead")
         } else if searched == text {
             Section("YouTube") {
                 ForEach(results) { v in SongRow(song: song(for: v)) { library.remember(v); app.play([v.id]) } }
+                onYouTube("See More on YouTube")
             }
         } else {
             Button(action: search) { Label("Search YouTube for “\(text)”", systemImage: "magnifyingglass").frame(minHeight: 44) }
         }
+    }
+
+    private func onYouTube(_ title: String) -> some View {
+        Button { app.open(.youtube(text)) } label: { Label(title, systemImage: "play.rectangle").frame(minHeight: 44) }
     }
 
     @ViewBuilder private var recents: some View {
@@ -287,9 +292,7 @@ struct SearchView: View {
             ContentUnavailableView {
                 Label("Find a song", systemImage: "magnifyingglass")
             } description: {
-                Text(hasKey ? "Type a song or artist, or paste a YouTube link." : "Paste a YouTube link to play it. To search by name, add a free YouTube key once.")
-            } actions: {
-                if !hasKey { Button("Set Up Search") { app.open(.settings) }.buttonStyle(.borderedProminent) }
+                Text("Type a song or artist, or paste a YouTube link.")
             }
             .listRowSeparator(.hidden)
         } else {
@@ -335,6 +338,10 @@ struct SearchView: View {
         local = found
     }
 
+    private func addRecent(_ q: String) {
+        library.data.recentSearches = Array(([q] + library.data.recentSearches.filter { $0 != q }).prefix(10))
+    }
+
     /// Runs only when the user submits, because YouTube allows 100 searches a day.
     private func search() {
         let q = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -349,6 +356,11 @@ struct SearchView: View {
         if case .youtubeVideo(let id)? = link { video = id } else { video = nil }
         // Any other link belongs to the import screen.
         if link != nil, video == nil { return app.openImport(q, startNow: true) }
+        // Without a key, YouTube's own page does the searching.
+        if video == nil, (Keychain.get(.youtubeKey) ?? "").isEmpty {
+            addRecent(q)
+            return app.open(.youtube(q))
+        }
         isLoading = true
         let asked = text
         task = Task {
@@ -359,7 +371,7 @@ struct SearchView: View {
                 try Task.checkCancellation()
                 results = found
                 searched = asked
-                if video == nil { library.data.recentSearches = Array(([q] + library.data.recentSearches.filter { $0 != q }).prefix(10)) }
+                if video == nil { addRecent(q) }
             } catch {
                 if Task.isCancelled || error is CancellationError { return }
                 problem = error as? AppError ?? .message(error.localizedDescription)

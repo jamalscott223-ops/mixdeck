@@ -16,7 +16,7 @@ An iPhone music player for YouTube, with playlist import and an optional Auto DJ
 | Link | Works? | Needs |
 | --- | --- | --- |
 | YouTube and YouTube Music playlists | Yes, up to 200 songs without a key | Nothing. A free YouTube key lifts the 200 limit |
-| Spotify playlists | Yes, through Spotify's API | A Spotify Premium account's own Client ID, and a YouTube key for matching |
+| Spotify playlists | Yes, through Spotify's API | A Spotify Premium account's own Client ID, and a YouTube key to match songs automatically |
 | Spotify's own editorial playlists | No | Spotify blocks them for other apps |
 | Musi, Demus, Apple Music, SoundCloud, Deezer, TIDAL, Amazon Music | No | They don't let an app like this read a playlist from its link. Paste the song list as text instead |
 
@@ -24,7 +24,7 @@ An iPhone music player for YouTube, with playlist import and an optional Auto DJ
 
 - Music stops when the phone locks or you leave the app. YouTube requires its video to stay on screen.
 - Auto DJ makes clean cuts, not crossfades or beat-matched mixes. YouTube gives apps no raw audio or volume control on iPhone.
-- Searching needs your own free YouTube Data API key, which allows 100 searches a day. Large imports carry on the next day.
+- Searching works without a key: Mixdeck opens YouTube's own search page inside the app and plays the video you tap. With your own free YouTube Data API key, results show in Mixdeck's own list and imported songs are matched for you. The key allows 100 searches a day, so large imports carry on the next day.
 - Song radio with new songs needs your own free ListenBrainz token. Without it, radio uses your library.
 
 Keys and sign-ins are stored in the iPhone's Keychain. None are in this repository.
