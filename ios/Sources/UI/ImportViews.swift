@@ -458,8 +458,8 @@ struct ImportReview: View {
                     if count > left { Text("YouTube allows 100 searches a day, so the rest continue another day. Your progress is saved, and you can add what’s found at any time.") }
                     Button("Start Matching") { resume() }.buttonStyle(BigButtonStyle()).padding(.top, 4)
                 } else {
-                    Text("Tap a song below to pick its video on YouTube. To have Mixdeck find them all for you, add a free YouTube key. You only do that once, and this import is saved while you do.")
-                    Button("Set Up YouTube Key") { app.open(.settings) }.buttonStyle(BigButtonStyle()).padding(.top, 4)
+                    Text("Mixdeck looks for \(countOfSongs(count)), one at a time. Your progress is saved, and you can add what’s found at any time.")
+                    Button("Start Matching") { resume() }.buttonStyle(BigButtonStyle()).padding(.top, 4)
                 }
             }
             .padding(.vertical, 6)
@@ -736,7 +736,7 @@ struct ImportRowView: View {
                 .disabled(isSearching || words.trimmingCharacters(in: .whitespaces).isEmpty)
         } footer: {
             if hasKey { Text("You have \(SearchBudget.left) of today’s 100 YouTube searches left. Pasting a video link uses none.") }
-            else { Text("Opens YouTube, where you tap the video to use. You can also paste a video link.") }
+            else { Text("You can also paste a YouTube video link.") }
         }
     }
 
@@ -791,7 +791,6 @@ struct ImportRowView: View {
         guard !query.isEmpty else { return }
         task?.cancel()
         problem = nil
-        if !hasKey, ImportLink.parse(query) == nil { return app.open(.youtubeFor(job: jobID, row: rowID, words: query)) }
         isSearching = true
         task = Task {
             do {

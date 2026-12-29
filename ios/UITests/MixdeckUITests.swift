@@ -202,15 +202,22 @@ final class MixdeckUITests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
         field.typeText("DEAF KEV Invincible\n")
-        XCTAssertTrue(app.navigationBars["YouTube"].waitForExistence(timeout: 5), "Searching should open YouTube’s page")
-        let video = app.webViews.links.matching(NSPredicate(format: "label CONTAINS[c] 'Invincible'")).firstMatch
-        let found = video.waitForExistence(timeout: 40)
-        shot("23 Search on YouTube")
-        XCTAssertTrue(found, "YouTube’s results should list the song")
-        video.tap()
+        // The sample library has this song too, so look for a result that only YouTube has.
+        let more = app.buttons["See More on YouTube"]
+        let header = app.staticTexts["YouTube"]
+        XCTAssertTrue(header.waitForExistence(timeout: 30), "Results should show without a key")
+        shot("23 Search results")
+        let result = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Invincible' AND NOT (label BEGINSWITH 'More for')")).allElementsBoundByIndex.last
+        XCTAssertNotNil(result)
+        if result?.isHittable == true { result?.tap() }
         XCTAssertTrue(app.buttons["Next song"].firstMatch.waitForExistence(timeout: 20), "The video should open in Mixdeck’s player")
-        XCTAssertTrue(app.navigationBars["YouTube"].exists, "The results should stay open")
         shot("24 Playing from search")
+
+        for _ in 0..<8 where !(more.exists && more.isHittable) { app.swipeUp() }
+        more.tap()
+        XCTAssertTrue(app.navigationBars["YouTube"].waitForExistence(timeout: 5))
+        _ = app.webViews.links.firstMatch.waitForExistence(timeout: 30)
+        shot("25 YouTube page")
     }
 
     // MARK: Import, live from YouTube

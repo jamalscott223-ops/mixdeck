@@ -156,7 +156,6 @@ struct RouteView: View {
         case .addToPlaylist(let id): SongPicker(title: "Add Songs") { app, songs in app.library.add(songs, to: id) }
         case .song(let id): SongDetails(id: id)
         case .youtube(let words): YouTubePage(words: words)
-        case .youtubeFor(let job, let row, let words): YouTubePage(words: words, importing: (job: job, row: row))
         }
     }
 }

@@ -185,7 +185,7 @@ private struct YouTubeSettings: View {
     var body: some View {
         Section {
             if !hasKey { Guide(title: "How to get a free key", steps: Self.steps) }
-            KeyField(item: .youtubeKey, name: "YouTube key", use: "Finding imported songs automatically") {
+            KeyField(item: .youtubeKey, name: "YouTube key", use: "Searching with your own key") {
                 SearchBudget.reset()
                 refresh()
                 if hasKey { test() } else { check = .none }
@@ -193,7 +193,7 @@ private struct YouTubeSettings: View {
             result
             if hasKey { LabeledContent("Searches left today", value: "\(SearchBudget.left) of \(SearchBudget.daily)") }
         } header: { Text("YouTube Key (Optional)") } footer: {
-            Text("Optional. You can search and import YouTube links without it. With a key, results show inside Mixdeck, and songs from Spotify playlists and pasted lists are found for you.")
+            Text("You don’t need this. A key makes Mixdeck use YouTube’s official search, which keeps working if YouTube changes its site, and it lifts the 200-song limit on imported playlists.")
         }
         .onAppear(perform: refresh)
     }
@@ -249,7 +249,7 @@ private struct SpotifySettings: View {
             if hasID { account }
             if let problem { Problem(text: problem) }
         } header: { Text("Spotify Import") } footer: {
-            Text("Only used to read playlists you import. You also need the YouTube key above, which finds the songs. Playlists made by Spotify itself can’t be imported.")
+            Text("Only used to read playlists you import. Playlists made by Spotify itself can’t be imported.")
         }
         .onAppear(perform: refresh)
     }
@@ -306,7 +306,7 @@ private struct RadioSettings: View {
             Guide(title: "How to get a free token", steps: Self.steps)
             KeyField(item: .listenBrainzToken, name: "ListenBrainz token", use: "Finding new songs for Song Radio")
         } header: { Text("Song Radio (Optional)") } footer: {
-            Text("Adds new songs by similar artists. It also needs the YouTube key and uses up to 12 searches each time. Without both, radio plays from your library.")
+            Text("Adds new songs by similar artists. Each radio makes up to 12 YouTube searches. Without a token, radio plays from your library.")
         }
     }
 }

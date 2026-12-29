@@ -342,7 +342,7 @@ struct SearchView: View {
         library.data.recentSearches = Array(([q] + library.data.recentSearches.filter { $0 != q }).prefix(10))
     }
 
-    /// Runs only when the user submits, because YouTube allows 100 searches a day.
+    /// Runs only when the user submits, because YouTube limits searches.
     private func search() {
         let q = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
@@ -356,11 +356,6 @@ struct SearchView: View {
         if case .youtubeVideo(let id)? = link { video = id } else { video = nil }
         // Any other link belongs to the import screen.
         if link != nil, video == nil { return app.openImport(q, startNow: true) }
-        // Without a key, YouTube's own page does the searching.
-        if video == nil, (Keychain.get(.youtubeKey) ?? "").isEmpty {
-            addRecent(q)
-            return app.open(.youtube(q))
-        }
         isLoading = true
         let asked = text
         task = Task {

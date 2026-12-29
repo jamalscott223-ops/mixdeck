@@ -1,12 +1,10 @@
 import SwiftUI
 import WebKit
 
-/// YouTube's own mobile site, for finding a video without a key. Nothing is read from the page:
+/// YouTube's own mobile site, for when Mixdeck's list doesn't have the right video. Nothing is read from the page:
 /// Mixdeck only sees the address of the video the user opens, and plays that in the official player.
 struct YouTubePage: View {
     let words: String
-    /// The imported song this search is for. Nil when the video should simply play.
-    var importing: (job: UUID, row: UUID)?
     @Environment(AppModel.self) private var app
     @Environment(Library.self) private var library
     @State private var browser = YouTubeBrowser()
@@ -14,7 +12,7 @@ struct YouTubePage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Text(importing == nil ? "Tap a video to play it in Mixdeck" : "Tap the video to use for this song")
+            Text("Tap a video to play it in Mixdeck")
                 .font(.footnote).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity).padding(.vertical, Space.s)
             PlayerSurface(webView: browser.webView)
@@ -44,13 +42,8 @@ struct YouTubePage: View {
             do {
                 let video = try await app.importer.youtube.title(of: id)
                 try Task.checkCancellation()
-                if let importing {
-                    app.choose(video, for: importing.row, in: importing.job)
-                    app.closeYouTubePick()
-                } else {
-                    library.remember(video)
-                    app.play([video.id])
-                }
+                library.remember(video)
+                app.play([video.id])
             } catch {
                 if Task.isCancelled || error is CancellationError { return }
                 app.say(error.localizedDescription)

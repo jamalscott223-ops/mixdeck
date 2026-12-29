@@ -142,11 +142,41 @@ final class ServiceTests: XCTestCase {
         XCTAssertEqual(YouTubeAPI.error(status: 500, data: Data()), .message("YouTube: Error 500"))
     }
 
-    func testMissingYouTubeKeySendsNothing() async {
-        let web = FakeWeb { _ in (200, "{}") }
+    /// What YouTube's results page looks like, cut down to the parts Mixdeck reads.
+    private let resultsPage = #"""
+    <html><script>var ytInitialData = {"contents":{"list":[{"itemSectionRenderer":{"contents":[
+      {"adSlotRenderer":{"title":"Ad"}},
+      {"videoRenderer":{"videoId":"J2X5mJ3HDYE","title":{"runs":[{"text":"DEAF KEV - "},{"text":"Invincible"}]},"ownerText":{"runs":[{"text":"NoCopyrightSounds"}]},"lengthText":{"simpleText":"4:34"}}},
+      {"videoRenderer":{"videoId":"aaaaaaaaaaa","title":{"runs":[{"text":"Live now"}]},"ownerText":{"runs":[{"text":"C"}]}}},
+      {"videoRenderer":{"videoId":"bbbbbbbbbbb","title":{"runs":[{"text":"Short"}]},"lengthText":{"simpleText":"0:20"}}},
+      {"videoRenderer":{"videoId":"J2X5mJ3HDYE","title":{"runs":[{"text":"Again"}]},"lengthText":{"simpleText":"4:34"}}},
+      {"videoRenderer":{"videoId":"ywn9MRus-BE","title":{"simpleText":"10 Hours"},"longBylineText":{"runs":[{"text":"S"}]},"lengthText":{"simpleText":"10:00:47"}}}
+    ]}}]}};</script></html>
+    """#
+
+    func testSearchWithoutAKeyReadsTheResultsPage() async throws {
+        let web = FakeWeb { [resultsPage] _ in (200, resultsPage) }
+        let found = try await YouTubeAPI(key: { nil }, send: web.send).search("deaf kev")
+        XCTAssertEqual(found.map(\.id), ["J2X5mJ3HDYE", "ywn9MRus-BE"], "No ads, live streams, Shorts or repeats")
+        XCTAssertEqual(found.first?.title, "DEAF KEV - Invincible")
+        XCTAssertEqual(found.first?.channel, "NoCopyrightSounds")
+        XCTAssertEqual(found.map(\.duration), [274, 36_047])
+        XCTAssertEqual(web.count("youtube.com/results"), 1)
+        XCTAssertEqual(web.count("googleapis.com"), 0)
+    }
+
+    func testUnreadableResultsPageIsAnError() async {
+        let web = FakeWeb { _ in (200, "<html>Before you continue</html>") }
         do { _ = try await YouTubeAPI(key: { nil }, send: web.send).search("x"); XCTFail("Expected an error") }
-        catch { XCTAssertEqual(error as? AppError, .needsYouTubeKey) }
-        XCTAssertTrue(web.urls.isEmpty)
+        catch { XCTAssertTrue(error is AppError) }
+    }
+
+    func testUsedUpKeyFallsBackToTheResultsPage() async throws {
+        let web = FakeWeb { [resultsPage] url in
+            url.host == "www.youtube.com" ? (200, resultsPage) : (403, #"{"error":{"errors":[{"reason":"quotaExceeded"}]}}"#)
+        }
+        let found = try await YouTubeAPI(key: { "test" }, send: web.send).search("deaf kev")
+        XCTAssertEqual(found.count, 2)
     }
 
     @MainActor

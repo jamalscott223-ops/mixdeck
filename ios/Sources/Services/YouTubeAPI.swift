@@ -18,7 +18,49 @@ actor SearchMemory {
     }
 }
 
-/// The official YouTube Data API, plus YouTube's public oEmbed endpoint for titles.
+/// Finds the videos in YouTube's results page, which carries them as JSON inside a script.
+enum ResultsPage {
+    /// Nil when the page doesn't look as expected. An empty list means YouTube found nothing.
+    static func videos(in page: Data) -> [VideoCandidate]? {
+        guard let start = page.range(of: Data("var ytInitialData = ".utf8)),
+              let end = page.range(of: Data(";</script>".utf8), in: start.upperBound..<page.endIndex),
+              let json = try? JSONSerialization.jsonObject(with: page.subdata(in: start.upperBound..<end.lowerBound)) else { return nil }
+        var found: [VideoCandidate] = []
+        var seen = Set<String>()
+        collect(json) { video in if seen.insert(video.id).inserted { found.append(video) } }
+        return found
+    }
+
+    private static func collect(_ node: Any, _ add: (VideoCandidate) -> Void) {
+        if let list = node as? [Any] { for item in list { collect(item, add) } }
+        guard let object = node as? [String: Any] else { return }
+        guard let video = object["videoRenderer"] as? [String: Any] else {
+            for value in object.values { collect(value, add) }
+            return
+        }
+        // Live streams have no length. Anything under 45 seconds is a Short or a teaser.
+        guard let id = video["videoId"] as? String, id.count == 11, let title = text(video["title"]),
+              let length = text(video["lengthText"]).flatMap(seconds), length >= 45 else { return }
+        add(VideoCandidate(id: id, title: title, channel: text(video["ownerText"]) ?? text(video["longBylineText"]) ?? "", duration: length))
+    }
+
+    /// YouTube writes text either whole or in pieces.
+    private static func text(_ node: Any?) -> String? {
+        guard let node = node as? [String: Any] else { return nil }
+        if let whole = node["simpleText"] as? String { return whole }
+        guard let runs = node["runs"] as? [[String: Any]] else { return nil }
+        return runs.compactMap { $0["text"] as? String }.joined()
+    }
+
+    /// "1:02:03" to seconds.
+    static func seconds(_ clock: String) -> Double? {
+        let parts = clock.split(separator: ":", omittingEmptySubsequences: false).map { Double($0) }
+        guard (2...3).contains(parts.count), !parts.contains(nil) else { return nil }
+        return parts.compactMap { $0 }.reduce(0) { $0 * 60 + $1 }
+    }
+}
+
+/// The official YouTube Data API for people with a key, plus YouTube's public oEmbed endpoint for titles and its results page.
 struct YouTubeAPI {
     var key: () -> String? = { Keychain.get(.youtubeKey) }
     var send: HTTPSend = Net.live
@@ -74,10 +116,37 @@ struct YouTubeAPI {
         let items: [Item]
     }
 
-    /// One call from the daily allowance of 100, plus one cheap call for lengths.
+    /// Searches with the user's key if there is one, and otherwise reads YouTube's public results page.
     func search(_ text: String, limit: Int = 25) async throws -> [VideoCandidate] {
         let words = "\(limit) \(text.lowercased())"
         if let old = await memory?.videos(for: words) { return old }
+        guard let key = key(), !key.isEmpty else { return try await publicSearch(text, limit: limit, words: words) }
+        do { return try await keyedSearch(text, limit: limit, words: words) }
+        catch AppError.searchLimit {
+            // The key is used up for today. The page still answers, or the limit is what the user should hear about.
+            do { return try await publicSearch(text, limit: limit, words: words) }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw AppError.searchLimit }
+        }
+    }
+
+    /// The results page anyone sees without signing in. It isn't an official interface, so YouTube can change it at any time.
+    private func publicSearch(_ text: String, limit: Int, words: String) async throws -> [VideoCandidate] {
+        var request = Net.named(Net.url("https://www.youtube.com/results", ["search_query": text, "sp": "EgIQAQ=="]))   // videos only
+        request.setValue("en-US,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        let (data, http) = try await Net.patient(request, with: send)
+        if http.statusCode == 429 { throw AppError.message("YouTube is limiting searches. Try again in a few minutes.") }
+        guard http.statusCode == 200, let found = ResultsPage.videos(in: data) else {
+            throw AppError.message("YouTube’s results couldn’t be read. Try again, or search on YouTube’s own page.")
+        }
+        let results = Array(found.prefix(limit))
+        if !results.isEmpty { await memory?.keep(results, for: words) }
+        try Task.checkCancellation()
+        return results
+    }
+
+    /// One call from the daily allowance of 100, plus one cheap call for lengths.
+    private func keyedSearch(_ text: String, limit: Int, words: String) async throws -> [VideoCandidate] {
         let found: SearchReply
         do {
             found = try await call("search", ["part": "snippet", "type": "video", "videoEmbeddable": "true", "videoCategoryId": "10", "maxResults": "\(limit)", "q": text])

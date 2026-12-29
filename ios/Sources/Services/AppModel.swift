@@ -13,8 +13,8 @@ final class AppModel {
         case playlist(UUID), smart(UUID), editSmart(UUID), songs, liked, history, stats, settings
         case importStart, importJob(UUID), importRow(job: UUID, row: UUID)
         case sections, section(UUID), addToPlan(UUID), addToPlaylist(UUID), song(String)
-        /// YouTube's own search page. `youtubeFor` chooses the video for one imported song.
-        case youtube(String), youtubeFor(job: UUID, row: UUID, words: String)
+        /// YouTube's own search page.
+        case youtube(String)
     }
 
     static let shared = AppModel(library: Library(file: demoFile), player: WebPlayer())
@@ -329,10 +329,9 @@ final class AppModel {
         if dj == .running { setDJ(false) }   // a radio is the user's own choice of music
         library.remember(VideoCandidate(id: song.id, title: song.title, channel: song.artist, duration: song.duration))
         if currentSong?.id == song.id { queue.clearUpNext() } else { play([song.id]) }
-        let hasToken = !(Keychain.get(.listenBrainzToken) ?? "").isEmpty, hasKey = !(Keychain.get(.youtubeKey) ?? "").isEmpty
-        guard hasToken, hasKey else {
+        guard !(Keychain.get(.listenBrainzToken) ?? "").isEmpty else {
             addSimilarFromLibrary(to: song)
-            return say("Similar songs from your library. Add a ListenBrainz token and YouTube key in Settings for new ones.")
+            return say("Similar songs from your library. Add a ListenBrainz token in Settings for new ones.")
         }
         isBuildingRadio = true
         say("Building a radio from “\(song.title)”")
@@ -467,6 +466,8 @@ final class AppModel {
                 // The user may have chosen a match themselves during the search.
                 guard library.job(id)?.rows.first(where: { $0.id == row.id })?.state == .waiting else { continue }
                 replace(result, in: id)
+                // Without a key, searches go at the pace of a person.
+                if importer.youtube.key() == nil, result.needsSearch { try await Task.sleep(for: .seconds(1)) }
             } catch is CancellationError { return }
             catch { matchProblem = error as? AppError ?? .message(error.localizedDescription); return }
         }
@@ -483,13 +484,6 @@ final class AppModel {
         row.chosen = v
         row.state = .matched
         replace(row, in: id)
-    }
-    /// Goes back to the import once a video was chosen on YouTube's page.
-    func closeYouTubePick() {
-        guard var path = paths[tab], case .youtubeFor = path.last else { return }
-        path.removeLast()
-        if case .importRow = path.last { path.removeLast() }
-        paths[tab] = path
     }
     func skipRow(_ rowID: UUID, in id: UUID) {
         guard var row = library.job(id)?.rows.first(where: { $0.id == rowID }) else { return }
