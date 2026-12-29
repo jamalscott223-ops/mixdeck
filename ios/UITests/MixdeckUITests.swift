@@ -35,6 +35,14 @@ final class MixdeckUITests: XCTestCase {
 
     private func tab(_ name: String) { app.tabBars.buttons[name].tap() }
 
+    /// The first keyboard takes the build machines a while.
+    private func enter(_ text: String, in field: XCUIElement) {
+        field.tap()
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: field)
+        if XCTWaiter.wait(for: [ready], timeout: 20) != .completed { field.tap() }
+        field.typeText(text)
+    }
+
     private func labelled(_ format: String, _ value: String) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label \(format) %@", value)).firstMatch
     }
@@ -203,16 +211,16 @@ final class MixdeckUITests: XCTestCase {
         tab("Search")
         let field = app.searchFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.tap()
-        field.typeText("DEAF KEV Invincible\n")
+        enter("DEAF KEV Invincible\n", in: field)
         // The sample library has this song too, so look for a result that only YouTube has.
         let more = app.buttons["See More on YouTube"]
         let header = app.staticTexts["YouTube"]
         XCTAssertTrue(header.waitForExistence(timeout: 30), "Results should show without a key")
         shot("23 Search results")
-        let result = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Invincible' AND NOT (label BEGINSWITH 'More for')")).allElementsBoundByIndex.last
-        XCTAssertNotNil(result)
-        if result?.isHittable == true { result?.tap() }
+        // The last one that isn't behind the tab bar.
+        let results = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Invincible' AND NOT (label BEGINSWITH 'More for')")).allElementsBoundByIndex
+        guard let result = results.last(where: { $0.frame.maxY < app.tabBars.firstMatch.frame.minY }) else { return XCTFail("No result can be tapped") }
+        result.tap()
         XCTAssertTrue(app.buttons["Next song"].firstMatch.waitForExistence(timeout: 20), "The video should open in Mixdeck’s player")
         shot("24 Playing from search")
 
@@ -228,8 +236,7 @@ final class MixdeckUITests: XCTestCase {
         tab("Search")
         let field = app.searchFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.tap()
-        field.typeText("Daft Punk\n")
+        enter("Daft Punk\n", in: field)
         let artists = app.buttons["Artists"]
         XCTAssertTrue(artists.waitForExistence(timeout: 10))
         artists.tap()
@@ -254,8 +261,7 @@ final class MixdeckUITests: XCTestCase {
         app.buttons["Import Playlist"].firstMatch.tap()
         let field = app.textFields["importField"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.tap()
-        field.typeText("https://open.spotify.com/playlist/5Rrf7mqN8uus2AaQQQNdc1")
+        enter("https://open.spotify.com/playlist/5Rrf7mqN8uus2AaQQQNdc1", in: field)
         let go = app.buttons["importButton"]
         if !go.isHittable { app.swipeUp() }
         go.tap()
@@ -277,8 +283,7 @@ final class MixdeckUITests: XCTestCase {
         app.buttons["Import Playlist"].firstMatch.tap()
         let field = app.textFields["importField"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.tap()
-        field.typeText(publicPlaylist)
+        enter(publicPlaylist, in: field)
         let go = app.buttons["importButton"]
         if !go.isHittable { app.swipeUp() }
         go.tap()
