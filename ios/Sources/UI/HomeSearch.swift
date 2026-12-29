@@ -187,6 +187,7 @@ struct SearchView: View {
         default: return app.openImport(q, startNow: true)
         }
         isLoading = true
+        let asked = text
         task = Task {
             do {
                 if case .youtubeVideo(let id) = link { results = [try await app.importer.youtube.title(of: id)] }
@@ -194,7 +195,8 @@ struct SearchView: View {
                     results = try await app.importer.youtube.search(q)
                     library.data.recentSearches = Array(([q] + library.data.recentSearches.filter { $0 != q }).prefix(10))
                 }
-                searched = text
+                try Task.checkCancellation()
+                searched = asked
             } catch {
                 if Task.isCancelled || error is CancellationError { return }
                 problem = error as? AppError ?? .message(error.localizedDescription)

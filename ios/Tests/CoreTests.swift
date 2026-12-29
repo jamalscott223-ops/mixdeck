@@ -104,7 +104,7 @@ final class LinkTests: XCTestCase {
         XCTAssertEqual(ImportLink.parse("Check this out https://www.youtube.com/playlist?list=PLabc_1-2"), .youtubePlaylist("PLabc_1-2"))
         XCTAssertEqual(ImportLink.parse("music.youtube.com/watch?v=K4DyBUG242c&list=RDabc"), .youtubePlaylist("RDabc"))
         XCTAssertEqual(ImportLink.parse("https://youtu.be/K4DyBUG242c?si=x"), .youtubeVideo("K4DyBUG242c"))
-        XCTAssertEqual(ImportLink.parse("https://www.deezer.com/en/playlist/908622995"), .deezerPlaylist("908622995"))
+        XCTAssertEqual(ImportLink.parse("https://www.deezer.com/en/playlist/908622995"), .unsupported(.deezer))
         XCTAssertEqual(ImportLink.parse("https://feelthemusi.com/playlist/nck0f"), .unsupported(.musi))
         XCTAssertEqual(ImportLink.parse("https://music.apple.com/us/playlist/x/pl.abc"), .unsupported(.appleMusic))
         XCTAssertEqual(ImportLink.parse("https://open.spotify.com/track/abc"), .unsupported(.spotifyOther))

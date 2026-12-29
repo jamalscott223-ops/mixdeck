@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 import WebKit
 
 /// YouTube's official embedded player in one web view that lives as long as the app.
@@ -60,7 +61,8 @@ final class WebPlayer: NSObject {
         // The ID goes into a script, so nothing but YouTube's own characters may pass.
         guard !id.isEmpty, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else {
             videoID = nil
-            return status = .failed("This song’s YouTube link is damaged.")
+            status = .failed("This song’s YouTube link is damaged.")
+            return
         }
         if pageFailed { loadPage() }
         videoID = id
@@ -170,7 +172,7 @@ extension WebPlayer: WKNavigationDelegate, WKUIDelegate {
     }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard action.navigationType == .linkActivated, action.targetFrame?.isMainFrame == true, let url = action.request.url else { return .allow }
-        await UIApplication.shared.open(url)
+        _ = await UIApplication.shared.open(url)
         return .cancel
     }
 }

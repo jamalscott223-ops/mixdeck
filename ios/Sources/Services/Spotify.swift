@@ -1,6 +1,7 @@
 import AuthenticationServices
 import CryptoKit
 import Foundation
+import UIKit
 
 /// Reads playlists through Spotify's official API, using sign-in with PKCE so there is no secret to store.
 @MainActor

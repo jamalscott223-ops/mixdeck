@@ -1,0 +1,456 @@
+import XCTest
+@testable import Mixdeck
+
+/// Answers requests from a closure and remembers what was asked.
+final class FakeWeb {
+    private(set) var urls: [URL] = []
+    private let lock = NSLock()   // some callers ask for several things at once
+    var reply: (URL) -> (Int, String)
+    init(_ reply: @escaping (URL) -> (Int, String)) { self.reply = reply }
+    var send: HTTPSend {
+        { [self] request in
+            let url = request.url!
+            lock.withLock { urls.append(url) }
+            let (status, body) = reply(url)
+            return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
+        }
+    }
+    func count(_ part: String) -> Int { urls.filter { $0.absoluteString.contains(part) }.count }
+}
+
+private func song(_ id: String, _ artist: String = "Artist", genre: String? = nil, energy: Int? = nil, plays: Int = 0) -> Song {
+    var s = Song(id: id, title: "Title \(id)", artist: artist, duration: 200, genre: genre, energy: energy)
+    s.playCount = plays
+    return s
+}
+
+final class InsightTests: XCTestCase {
+    func testTasteLearnsAndStaysInRange() {
+        var t = Taste()
+        let liked = song("a", "Good", genre: "House"), other = song("b", "Bad", genre: "Metal")
+        XCTAssertTrue(t.isEmpty)
+        for _ in 0..<10 { t.learn(liked, more: true); t.learn(other, more: false) }
+        XCTAssertEqual(t.artists["good"], 1)
+        XCTAssertEqual(t.artists["bad"], -1)
+        XCTAssertEqual(t.genres["house"], 1)
+        XCTAssertGreaterThan(t.score(liked), 0)
+        XCTAssertLessThan(t.score(other), 0)
+        XCTAssertEqual(t.score(song("c", "Unknown")), 0)
+    }
+
+    func testPlannerFollowsTaste() {
+        var rng = SeededRNG(state: 5)
+        var taste = Taste()
+        for _ in 0..<3 { taste.learn(song("x", "Best"), more: true); taste.learn(song("y", "Worst"), more: false) }
+        let songs = ["Best", "Worst", "Plain"].enumerated().map { song("\($0.offset)", $0.element, energy: 3) }
+        let block = DJPlanner.plan(sections: [DJSection(name: "S", minutes: 3)], songs: songs, taste: taste, using: &rng)[0]
+        XCTAssertEqual(block.items.map(\.songID), ["0"])
+    }
+
+    func testSmartPlaylists() {
+        let now = Date()
+        func made(_ id: String, plays: Int, playedDaysAgo: Double?, addedDaysAgo: Double, energy: Int? = nil) -> Song {
+            var s = song(id, genre: "Deep House", energy: energy, plays: plays)
+            s.lastPlayed = playedDaysAgo.map { now.addingTimeInterval(-$0 * 86_400) }
+            s.addedAt = now.addingTimeInterval(-addedDaysAgo * 86_400)
+            return s
+        }
+        var gone = made("gone", plays: 99, playedDaysAgo: 40, addedDaysAgo: 0)
+        gone.unplayable = true
+        let all = [made("a", plays: 5, playedDaysAgo: 1, addedDaysAgo: 3, energy: 5), made("b", plays: 9, playedDaysAgo: 30, addedDaysAgo: 2, energy: 2),
+                   made("c", plays: 0, playedDaysAgo: nil, addedDaysAgo: 1), gone]
+        func ids(_ p: SmartPlaylist) -> [String] { p.songs(from: all, now: now).map(\.id) }
+        XCTAssertEqual(ids(SmartPlaylist(name: "", order: .mostPlayed)), ["b", "a"])
+        XCTAssertEqual(ids(SmartPlaylist(name: "", order: .recentlyAdded)), ["c", "b", "a"])
+        XCTAssertEqual(ids(SmartPlaylist(name: "", order: .notPlayedLately)), ["b"])
+        XCTAssertEqual(ids(SmartPlaylist(name: "", order: .neverPlayed)), ["c"])
+        XCTAssertEqual(ids(SmartPlaylist(name: "", order: .recentlyAdded, genre: "house", minEnergy: 4)), ["a"], "Unknown energy must not pass an energy rule")
+        XCTAssertEqual(ids(SmartPlaylist(name: "", order: .recentlyAdded, genre: "jazz")), [])
+        XCTAssertEqual(ids(SmartPlaylist(name: "", order: .recentlyAdded, limit: 1)), ["c"])
+    }
+
+    func testStats() {
+        let now = Date()
+        let songs = ["a": song("a", "One"), "b": song("b", "Two"), "c": song("c", "one")]
+        let events = [PlayEvent(songID: "a", date: now, seconds: 100), PlayEvent(songID: "a", date: now, seconds: 50), PlayEvent(songID: "b", date: now, seconds: 120),
+                      PlayEvent(songID: "c", date: now, seconds: 10), PlayEvent(songID: "b", date: now.addingTimeInterval(-30 * 86_400), seconds: 1000)]
+        let week = ListeningStats(events: events, songs: songs, since: now.addingTimeInterval(-7 * 86_400))
+        XCTAssertEqual(week.seconds, 280)
+        XCTAssertEqual(week.plays, 4)
+        XCTAssertEqual(week.topSongs.map(\.id), ["a", "b", "c"])
+        XCTAssertEqual(week.topSongs[0].plays, 2)
+        XCTAssertEqual(week.topArtists.map(\.seconds), [160, 120], "Artist names differing only in case are one artist")
+        XCTAssertEqual(ListeningStats(events: events, songs: songs).topSongs[0].id, "b")
+    }
+
+    func testLyrics() {
+        let lines = Lyrics.parse("[ar:Someone]\n[00:10.50] First\n[00:20.00][01:00.00] Chorus\nno time\n[00:15]\n")
+        XCTAssertEqual(lines.map(\.time), [10.5, 15, 20, 60])
+        XCTAssertEqual(lines.map(\.text), ["First", "", "Chorus", "Chorus"])
+        XCTAssertEqual(Set(lines.map(\.id)).count, 4)
+        XCTAssertNil(Lyrics.current(lines, at: 3))
+        XCTAssertEqual(Lyrics.current(lines, at: 10.5), 0)
+        XCTAssertEqual(Lyrics.current(lines, at: 999), 3)
+    }
+
+    func testLyricsPickClosestLength() async throws {
+        let web = FakeWeb { _ in (200, #"[{"duration":263,"syncedLyrics":"[00:01.00] video"},{"duration":200,"syncedLyrics":"[00:01.00] album"}]"#) }
+        let found = try await LyricsService(send: web.send).lyrics(for: song("a"))
+        XCTAssertEqual(found, .synced([LyricLine(id: 0, time: 1, text: "album")]))
+        let none = try await LyricsService(send: FakeWeb { _ in (200, "[]") }.send).lyrics(for: song("a"))
+        XCTAssertNil(none)
+    }
+
+    func testMusicBrainzHelpers() {
+        XCTAssertEqual(MusicBrainz.mainArtist("Drake, 21 Savage"), "Drake")
+        XCTAssertEqual(MusicBrainz.mainArtist("Janji feat. Johnning"), "Janji")
+        XCTAssertEqual(MusicBrainz.mainArtist("Different Heaven & EH!DE"), "Different Heaven")
+        XCTAssertEqual(MusicBrainz.mainArtist("The Weeknd"), "The Weeknd")
+        let tags = [MusicBrainz.Artist.Tag(count: 9, name: "canadian"), .init(count: 5, name: "pop"), .init(count: 0, name: "metal")]
+        XCTAssertEqual(MusicBrainz.genre(from: tags), "pop")
+        XCTAssertEqual(MusicBrainz.genre(from: [.init(count: 2, name: "canadian")]), "canadian")
+        XCTAssertNil(MusicBrainz.genre(from: nil))
+    }
+}
+
+final class ServiceTests: XCTestCase {
+    func testYouTubeLengths() {
+        XCTAssertEqual(YouTubeAPI.seconds("PT3M20S"), 200)
+        XCTAssertEqual(YouTubeAPI.seconds("PT1H2M3S"), 3723)
+        XCTAssertEqual(YouTubeAPI.seconds("P1DT1S"), 86_401)
+        XCTAssertNil(YouTubeAPI.seconds("nonsense"))
+    }
+
+    func testTidyTitles() {
+        func tidy(_ t: String, _ c: String) -> [String] { let r = YouTubeAPI.tidy(title: t, channel: c); return [r.title, r.artist] }
+        XCTAssertEqual(tidy("Elektronomia - Sky High | Progressive House | NCS - Copyright Free Music", "NoCopyrightSounds"), ["Sky High", "Elektronomia"])
+        XCTAssertEqual(tidy("JJD - Future [NCS Release]", "NoCopyrightSounds"), ["Future", "JJD"])
+        XCTAssertEqual(tidy("The Weeknd - Blinding Lights (Official Video)", "TheWeekndVEVO"), ["Blinding Lights", "The Weeknd"])
+        XCTAssertEqual(tidy("Semi-Charmed Life", "Third Eye Blind - Topic"), ["Semi-Charmed Life", "Third Eye Blind"])
+        XCTAssertEqual(tidy("Hello", "AdeleVEVO"), ["Hello", "Adele"])
+    }
+
+    func testYouTubeErrors() {
+        func error(_ status: Int, _ reason: String, _ message: String = "m") -> AppError {
+            YouTubeAPI.error(status: status, data: Data(#"{"error":{"message":"\#(message)","errors":[{"reason":"\#(reason)"}]}}"#.utf8))
+        }
+        XCTAssertEqual(error(403, "quotaExceeded"), .searchLimit)
+        XCTAssertEqual(error(404, "playlistNotFound"), .notFound("YouTube"))
+        XCTAssertEqual(error(403, "playlistItemsNotAccessible"), .privatePlaylist("YouTube"))
+        XCTAssertEqual(error(400, "badRequest", "API key not valid."), .badYouTubeKey("API key not valid."))
+        XCTAssertEqual(YouTubeAPI.error(status: 429, data: Data()), .searchLimit)
+        XCTAssertEqual(YouTubeAPI.error(status: 500, data: Data()), .message("YouTube: Error 500"))
+    }
+
+    func testMissingYouTubeKeySendsNothing() async {
+        let web = FakeWeb { _ in (200, "{}") }
+        do { _ = try await YouTubeAPI(key: { nil }, send: web.send).search("x"); XCTFail("Expected an error") }
+        catch { XCTAssertEqual(error as? AppError, .needsYouTubeKey) }
+        XCTAssertTrue(web.urls.isEmpty)
+    }
+
+    @MainActor
+    func testSpotifyPage() throws {
+        let json = #"""
+        {"total":5,"next":null,"items":[
+          {"item":{"type":"track","name":"One","duration_ms":200500,"artists":[{"name":"A"},{"name":"B"}]}},
+          {"item":null},
+          {"is_local":true,"item":{"type":"track","name":"Local","duration_ms":1000,"id":null,"artists":[{"name":"Me"}]}},
+          {"item":{"type":"episode","name":"Podcast","duration_ms":1}},
+          {"item":{"type":"track","name":"","artists":[]}}]}
+        """#
+        let tracks = Spotify.tracks(try JSONDecoder().decode(Spotify.Page.self, from: Data(json.utf8)))
+        XCTAssertEqual(tracks.map(\.title), ["One", "Local"])
+        XCTAssertEqual(tracks[0].artist, "A, B")
+        XCTAssertEqual(tracks[0].duration, 200.5)
+    }
+
+    /// The example in RFC 7636, appendix B.
+    @MainActor
+    func testPKCEChallenge() {
+        XCTAssertEqual(Spotify.challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+        XCTAssertNotEqual(Spotify.random(64), Spotify.random(64))
+    }
+
+    func testFormEncoding() {
+        XCTAssertEqual(String(decoding: Net.form(["a": "x+y&z=1"]), as: UTF8.self), "a=x%2By%26z%3D1")
+        XCTAssertEqual(Net.url("https://a.b/c", ["q": "1+1 &"]).absoluteString, "https://a.b/c?q=1%2B1%20%26")
+    }
+
+    func testLinkInsideASentence() {
+        XCTAssertEqual(ImportLink.parse("Listen to this. https://www.youtube.com/playlist?list=PLabc"), .youtubePlaylist("PLabc"))
+    }
+}
+
+final class ImportTests: XCTestCase {
+    private let track = ImportedTrack(title: "Blinding Lights", artist: "The Weeknd", duration: 200)
+
+    private func service(title: String, channel: String, seconds: Int = 201) -> (ImportService, FakeWeb) {
+        let web = FakeWeb { url in
+            url.path.hasSuffix("/search")
+                ? (200, #"{"items":[{"id":{"videoId":"abcdefghijk"},"snippet":{"title":"\#(title)","channelTitle":"\#(channel)"}}]}"#)
+                : (200, #"{"items":[{"id":"abcdefghijk","snippet":{"title":"\#(title)"},"contentDetails":{"duration":"PT\#(seconds)S"},"status":{"embeddable":true}}]}"#)
+        }
+        return (ImportService(youtube: YouTubeAPI(key: { "test" }, send: web.send), send: web.send), web)
+    }
+
+    func testMatchedReviewAndMissing() async throws {
+        let sure = try await service(title: "The Weeknd - Blinding Lights (Official Audio)", channel: "TheWeekndVEVO").0.match(ImportRow(track: track), library: [])
+        XCTAssertEqual(sure.state, .matched)
+        XCTAssertEqual(sure.chosen?.id, "abcdefghijk")
+        XCTAssertEqual(sure.chosen?.duration, 201)
+
+        let unsure = try await service(title: "The Weeknd - Blinding Lights (Cover)", channel: "Someone").0.match(ImportRow(track: track), library: [])
+        XCTAssertEqual(unsure.state, .review)
+        XCTAssertNotNil(unsure.chosen)
+
+        let wrong = try await service(title: "Cooking pasta", channel: "Kitchen", seconds: 900).0.match(ImportRow(track: track), library: [])
+        XCTAssertEqual(wrong.state, .missing)
+        XCTAssertNil(wrong.chosen)
+        XCTAssertEqual(wrong.candidates.count, 1, "The user can still pick it by hand")
+    }
+
+    func testLibrarySongCostsNoSearch() async throws {
+        let (s, web) = service(title: "x", channel: "y")
+        let have = Song(id: "known", title: "Blinding Lights", artist: "The Weeknd", duration: 200)
+        let row = try await s.match(ImportRow(track: track), library: [have])
+        XCTAssertEqual(row.chosen?.id, "known")
+        XCTAssertTrue(web.urls.isEmpty)
+        _ = try await s.match(ImportRow(track: track), library: [have], text: "my own words")
+        XCTAssertEqual(web.count("/search"), 1, "The user's own words always search")
+    }
+
+    func testSearchLimitIsReported() async {
+        let web = FakeWeb { _ in (403, #"{"error":{"message":"quota","errors":[{"reason":"quotaExceeded"}]}}"#) }
+        do {
+            _ = try await ImportService(youtube: YouTubeAPI(key: { "test" }, send: web.send)).match(ImportRow(track: track), library: [])
+            XCTFail("Expected an error")
+        } catch { XCTAssertEqual(error as? AppError, .searchLimit) }
+    }
+
+    @MainActor
+    func testMatchingStopsAtTheLimitAndResumes() async {
+        let app = makeApp(songs: 0)
+        var allowed = 1
+        let web = FakeWeb { url in
+            guard url.path.hasSuffix("/search") else { return (200, #"{"items":[]}"#) }
+            if allowed == 0 { return (403, #"{"error":{"errors":[{"reason":"quotaExceeded"}]}}"#) }
+            allowed -= 1
+            return (200, #"{"items":[{"id":{"videoId":"abcdefghijk"},"snippet":{"title":"Song","channelTitle":"Band - Topic"}}]}"#)
+        }
+        app.importer = ImportService(youtube: YouTubeAPI(key: { "test" }, send: web.send), send: web.send)
+        let job = ImportService.job(from: ImportedPlaylist(name: "P", source: "Spotify", tracks: (0..<3).map { _ in ImportedTrack(title: "Song", artist: "Band") }), url: nil)
+        app.library.update(job)
+        await app.runMatching(job.id)
+        XCTAssertEqual(app.library.job(job.id)?.count(.matched), 1)
+        XCTAssertEqual(app.library.job(job.id)?.count(.waiting), 2)
+        XCTAssertEqual(app.matchProblem, .searchLimit)
+        allowed = 5
+        await app.runMatching(job.id)
+        XCTAssertEqual(app.library.job(job.id)?.isMatchingDone, true)
+        XCTAssertNil(app.matchProblem)
+    }
+
+    @MainActor
+    func testYouTubePlaylistWithoutKeyKeepsOrderAndCountsGaps() async throws {
+        let web = FakeWeb { url in
+            let text = url.absoluteString.removingPercentEncoding ?? ""
+            if text.contains("playlist?list=") { return (200, #"{"title":"My List","author_name":"Me"}"#) }
+            if text.contains("v=bbbbbbbbbbb") { return (401, "Unauthorized") }
+            return (200, #"{"title":"\#(text.suffix(11))","author_name":"C"}"#)
+        }
+        var s = ImportService(youtube: YouTubeAPI(key: { nil }, send: web.send), send: web.send)
+        s.readPlaylist = { _ in ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"] }
+        let p = try await s.fetch(.youtubePlaylist("PLx"), spotify: Spotify())
+        XCTAssertEqual(p.name, "My List")
+        XCTAssertEqual(p.tracks.map(\.videoID), ["aaaaaaaaaaa", "ccccccccccc"])
+        XCTAssertEqual(p.unavailable, 1)
+        XCTAssertTrue(ImportService.job(from: p, url: nil).isMatchingDone)
+    }
+
+    @MainActor
+    func testUnsupportedLinkExplainsItself() async {
+        do { _ = try await ImportService().fetch(.unsupported(.musi), spotify: Spotify()); XCTFail("Expected an error") }
+        catch { XCTAssertEqual(error as? AppError, .unsupported(.musi)) }
+    }
+
+    @MainActor
+    func testFinishKeepsOrderAndNames() {
+        let library = makeApp(songs: 0).library
+        var rows = ["one", "two", "three", "one again"].map { ImportRow(track: ImportedTrack(title: $0, artist: "Band")) }
+        for (i, id) in ["v1", "v2", "v3", "v1"].enumerated() {
+            rows[i].chosen = VideoCandidate(id: id, title: "Messy (Official Video)", channel: "Channel")
+            rows[i].state = .matched
+        }
+        rows[1].state = .skipped
+        let job = ImportJob(name: "Mine", source: "Spotify", rows: rows)
+        library.update(job)
+        let id = library.finish(job)
+        XCTAssertEqual(library.playlist(id)?.songIDs, ["v1", "v3"])
+        XCTAssertEqual(library.playlist(id)?.source, "Spotify")
+        XCTAssertEqual(library.song("v3")?.title, "three")
+        XCTAssertEqual(library.data.library, ["v1", "v3"])
+        XCTAssertNil(library.job(job.id))
+    }
+}
+
+@MainActor
+private func tempFile() -> URL {
+    URL.temporaryDirectory.appending(path: "test-\(UUID().uuidString)").appending(path: "library.json")
+}
+
+@MainActor
+private func makeApp(songs count: Int) -> AppModel {
+    let library = Library(file: tempFile())
+    for i in 0..<count { library.data.songs["s\(i)"] = song("s\(i)", "Artist \(i)", energy: i % 5 + 1, plays: i % 3) }
+    library.data.library = (0..<count).map { "s\($0)" }
+    return AppModel(library: library, player: WebPlayer())
+}
+
+@MainActor
+final class LibraryTests: XCTestCase {
+    func testSavesAndLoads() {
+        let file = tempFile()
+        let first = Library(file: file)
+        first.remember(VideoCandidate(id: "v", title: "Band - Song", channel: "C", duration: 100))
+        first.toggleLike("v")
+        let list = first.createPlaylist("  ", songs: ["v"])
+        first.saveNow()
+        let second = Library(file: file)
+        XCTAssertEqual(second.liked.map(\.title), ["Song"])
+        XCTAssertEqual(second.playlist(list)?.name, "New Playlist")
+        XCTAssertFalse(second.loadProblem)
+    }
+
+    func testBackupAndRestore() throws {
+        let from = Library(file: tempFile()), file = tempFile(), to = Library(file: file)
+        from.createPlaylist("Kept")
+        to.createPlaylist("Replaced")
+        try to.restore(from: from.exportBackup())
+        XCTAssertEqual(to.data.playlists.map(\.name), ["Kept"])
+        XCTAssertEqual(Library(file: file).data.playlists.map(\.name), ["Kept"], "A restore is saved at once")
+        let old = Library(file: file.deletingLastPathComponent().appending(path: "library-before-restore.json"))
+        XCTAssertEqual(old.data.playlists.map(\.name), ["Replaced"])
+    }
+
+    func testBadBackupChangesNothing() throws {
+        let library = Library(file: tempFile()), bad = URL.temporaryDirectory.appending(path: "bad-\(UUID().uuidString).json")
+        library.createPlaylist("Mine")
+        try Data("not a backup".utf8).write(to: bad)
+        XCTAssertThrowsError(try library.restore(from: bad))
+        XCTAssertEqual(library.data.playlists.map(\.name), ["Mine"])
+    }
+
+    func testUnreadableFileIsKept() throws {
+        let file = tempFile(), folder = file.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("broken".utf8).write(to: file)
+        let library = Library(file: file)
+        XCTAssertTrue(library.loadProblem)
+        let kept = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).filter { $0.lastPathComponent.hasPrefix("library-unreadable") }
+        XCTAssertEqual(kept.count, 1)
+        XCTAssertEqual(try String(contentsOf: kept[0], encoding: .utf8), "broken")
+    }
+}
+
+@MainActor
+final class AutoDJTests: XCTestCase {
+    func testOffNeverChangesTheQueue() {
+        let app = makeApp(songs: 40)
+        app.play(["s0", "s1"])
+        app.skip()
+        XCTAssertEqual(app.queue.items.map(\.songID), ["s0", "s1"])
+        app.skip()
+        app.refreshSet()
+        app.startSet()
+        app.skipSection()
+        XCTAssertEqual(app.queue.items.map(\.songID), ["s0", "s1"])
+        XCTAssertEqual(app.currentSong?.id, "s1")
+        XCTAssertEqual(app.dj, .off)
+    }
+
+    func testPlanWaitsForStart() {
+        let app = makeApp(songs: 40)
+        app.play(["s0", "s1"])
+        let before = app.queue
+        app.setDJ(true)
+        XCTAssertEqual(app.dj, .reviewing)
+        XCTAssertGreaterThan(app.plannedCount, 0)
+        XCTAssertEqual(app.queue, before)
+        XCTAssertFalse(app.plan.flatMap(\.items).contains { ["s0", "s1"].contains($0.songID) }, "Songs already queued are not planned again")
+
+        let planned = app.plan.flatMap(\.items)
+        app.startSet()
+        XCTAssertEqual(app.dj, .running)
+        XCTAssertEqual(app.queue.items, before.items + planned)
+        XCTAssertEqual(app.currentSong?.id, "s0", "A set never interrupts the song that is on")
+    }
+
+    func testTurningOffLeavesTheQueue() {
+        let app = makeApp(songs: 40)
+        app.setDJ(true)
+        app.startSet()
+        XCTAssertNotNil(app.currentSong)
+        let queue = app.queue
+        app.setDJ(false)
+        XCTAssertEqual(app.dj, .off)
+        XCTAssertEqual(app.queue, queue)
+        XCTAssertTrue(app.plan.isEmpty)
+        while app.queue.upNext.count > 0 { app.skip() }
+        XCTAssertEqual(app.queue.items, queue.items, "Nothing is added at the end of the queue once Auto DJ is off")
+    }
+
+    func testRefreshKeepsManualSongs() {
+        let app = makeApp(songs: 40)
+        app.play(["s0"])
+        app.setDJ(true)
+        app.startSet()
+        app.playNext(["s1"])
+        app.addToQueue(["s2"])
+        app.refreshSet()
+        XCTAssertEqual(app.queue.upNext.filter { $0.djSection == nil }.map(\.songID), ["s1", "s2"])
+        XCTAssertTrue(app.queue.upNext.contains { $0.djSection != nil })
+        XCTAssertEqual(app.currentSong?.id, "s0")
+    }
+
+    func testPickingASongEndsTheSet() {
+        let app = makeApp(songs: 40)
+        app.setDJ(true)
+        app.startSet()
+        app.play(["s3"])
+        XCTAssertEqual(app.dj, .off)
+        XCTAssertEqual(app.queue.items.map(\.songID), ["s3"])
+    }
+
+    func testSkipSectionMovesOn() {
+        let app = makeApp(songs: 40)
+        app.setDJ(true)
+        app.startSet()
+        let first = app.currentSection
+        XCTAssertTrue(app.canSkipSection)
+        app.skipSection()
+        XCTAssertNotNil(app.currentSection)
+        XCTAssertNotEqual(app.currentSection, first)
+    }
+
+    func testStartFromSiriPutsTheSetFirstAndKeepsQueuedSongs() {
+        let app = makeApp(songs: 40)
+        app.play(["s0", "s1"])
+        app.player.pause()
+        app.startDJNow()
+        XCTAssertEqual(app.dj, .running)
+        XCTAssertNotNil(app.queue.current?.djSection)
+        XCTAssertEqual(app.queue.items.last?.songID, "s1")
+
+        let empty = makeApp(songs: 0)
+        empty.startDJNow()
+        XCTAssertEqual(empty.dj, .off)
+    }
+
+    func testDemoLibraryLoads() {
+        let library = Library(file: Demo.makeLibrary())
+        XCTAssertFalse(library.loadProblem)
+        XCTAssertEqual(library.librarySongs.count, 13)
+        XCTAssertEqual(library.data.playlists.count, 2)
+    }
+}
