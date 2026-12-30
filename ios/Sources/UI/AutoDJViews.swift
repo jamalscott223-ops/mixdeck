@@ -9,11 +9,14 @@ struct AutoDJView: View {
     var body: some View {
         @Bindable var app = app
         List {
-            Section {
-                Toggle("Mix on any song", isOn: $app.isMixing).tint(.dj)
-                Button("Mix Settings", systemImage: "slider.horizontal.3") { app.open(.mixes) }
-            } footer: {
-                Text("Play anything, and Auto DJ picks what comes next. It is on the player too.")
+            // Out of the way while a set is planned or playing, so its songs come first.
+            if app.dj == .off {
+                Section {
+                    Toggle("Mix on any song", isOn: $app.isMixing).tint(.dj)
+                    Button("Mix Settings", systemImage: "slider.horizontal.3") { app.open(.mixes) }
+                } footer: {
+                    Text("Play anything, and Auto DJ picks what comes next. It is on the player too.")
+                }
             }
             Section { DJSwitch().padding(.vertical, Space.s) }.listRowBackground(Color.dj.opacity(0.14))
             if library.data.library.isEmpty {

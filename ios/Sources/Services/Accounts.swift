@@ -76,8 +76,11 @@ enum ListReader {
     static func tracks(at url: URL, on service: MusicAccount, progress: ImportProgress) async throws -> LongList {
         let config = WKWebViewConfiguration()
         config.mediaTypesRequiringUserActionForPlayback = .all
-        config.defaultWebpagePreferences.preferredContentMode = .desktop   // the phone page lists only a few songs
+        config.defaultWebpagePreferences.preferredContentMode = .desktop
         let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1100, height: 1400), configuration: config)
+        // The phone page lists only a few songs. On an iPhone the setting above doesn't change the name the page is asked with,
+        // so this is the one Safari sends for Request Desktop Website.
+        view.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15"
         view.isUserInteractionEnabled = false
         view.accessibilityElementsHidden = true
         // iOS can suspend a page that is in no window. Behind the app's own views it keeps running.
