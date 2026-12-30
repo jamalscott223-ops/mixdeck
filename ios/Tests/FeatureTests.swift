@@ -487,6 +487,7 @@ final class ImportTests: XCTestCase {
     }
 
     /// Any song will do: nothing has to be in the library.
+    @MainActor
     func testMixWorksWithAnEmptyLibrary() async throws {
         let app = makeApp(songs: 0)
         let web = FakeWeb { url in
