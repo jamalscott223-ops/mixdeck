@@ -128,28 +128,43 @@ enum MatchRunner {
 struct ImportService {
     var youtube = YouTubeAPI(memory: SearchMemory.shared)
     var send: HTTPSend = Net.live
-    var readSpotify: @MainActor (String, ImportProgress) async throws -> LongList = { try await SpotifyReader.tracks(in: $0, progress: $1) }
+    /// Opens the full page of a list and reads all of it.
+    var readPage: @MainActor (URL, MusicAccount, ImportProgress) async throws -> LongList = { try await ListReader.tracks(at: $0, on: $1, progress: $2) }
+    var isSignedIn: @MainActor (MusicAccount) async -> Bool = { await Accounts.current().contains($0) }
     var readPlaylist: @MainActor (String) async throws -> [String] = { try await PlaylistReader.videoIDs(in: $0) }
 
     @MainActor
-    func fetch(_ link: ImportLink, spotify: Spotify, progress: ImportProgress = { _, _ in }) async throws -> ImportedPlaylist {
+    func fetch(_ link: ImportLink, progress: ImportProgress = { _, _ in }) async throws -> ImportedPlaylist {
         switch link {
         case .youtubePlaylist(let id): return try await youtubePlaylist(id, progress: progress)
         case .youtubeVideo(let id):
             let v = try await youtube.title(of: id)
             return ImportedPlaylist(name: v.title, source: "YouTube", tracks: [Self.track(v)])
         case .spotifyPlaylist(let id):
+            guard let url = URL(string: "https://open.spotify.com/playlist/\(id)") else { throw AppError.invalidLink }
             // The small page answers at once but stops at 100 songs and has no covers. The full page has every song.
-            var list = try await SharePages(send: send).playlist(.spotify(.playlist, id), progress: progress)
-            if let whole = try? await readSpotify(id, progress), whole.tracks.count >= list.tracks.count {
+            var list: ImportedPlaylist
+            do { list = try await SharePages(send: send).playlist(.spotify(.playlist, id), progress: progress) }
+            catch AppError.notFound(_) { return try await owned(url, on: .spotify, progress: progress) }
+            catch AppError.privatePlaylist(_) { return try await owned(url, on: .spotify, progress: progress) }
+            if let whole = try? await readPage(url, .spotify, progress), whole.tracks.count >= list.tracks.count {
                 list.tracks = whole.tracks
                 list.unavailable = max(0, whole.total - whole.tracks.count)
-            } else if spotify.isSignedIn, let whole = try? await spotify.playlist(id, progress: progress) {
-                list = whole
+            }
+            try Task.checkCancellation()
+            return list
+        case .page(.appleMusic(let url)):
+            var list = try await SharePages(send: send).playlist(.appleMusic(url), progress: progress)
+            // Apple shows visitors the first 300 songs, and people who are signed in all of them.
+            if list.tracks.count + list.unavailable >= SharePages.visitorLimit["Apple Music", default: 0], await isSignedIn(.appleMusic),
+               let whole = try? await readPage(url, .appleMusic, progress), whole.tracks.count > list.tracks.count {
+                list.tracks = whole.tracks
+                list.unavailable = max(0, whole.total - whole.tracks.count)
             }
             try Task.checkCancellation()
             return list
         case .page(let page): return try await SharePages(send: send).playlist(page, progress: progress)
+        case .account(let account, let url): return try await owned(url, on: account, progress: progress)
         case .unsupported(let service): throw AppError.unsupported(service)
         case .shortLink(let url):
             // iPhones refuse plain http, and the service redirects to https anyway.
@@ -158,8 +173,17 @@ struct ImportService {
             let (_, http) = try await Net.patient(URLRequest(url: address?.url ?? url), with: send)
             guard let final = http.url, let next = ImportLink.parse(final.absoluteString) else { throw AppError.invalidLink }
             if case .shortLink = next { throw AppError.message("This short link didn’t lead to a playlist. Copy the full link instead.") }
-            return try await fetch(next, spotify: spotify, progress: progress)
+            return try await fetch(next, progress: progress)
         }
+    }
+
+    /// A list only its owner can open.
+    @MainActor
+    private func owned(_ url: URL, on account: MusicAccount, progress: ImportProgress) async throws -> ImportedPlaylist {
+        guard await isSignedIn(account) else { throw AppError.needsSignIn(account) }
+        let whole = try await readPage(url, account, progress)
+        return ImportedPlaylist(name: whole.name.isEmpty ? "\(account.name) playlist" : whole.name, source: account.name, tracks: whole.tracks,
+                                unavailable: max(0, whole.total - whole.tracks.count))
     }
 
     static func track(_ v: VideoCandidate) -> ImportedTrack {
@@ -168,11 +192,7 @@ struct ImportService {
 
     @MainActor
     private func youtubePlaylist(_ id: String, progress: ImportProgress) async throws -> ImportedPlaylist {
-        // Mixes ("RD…") only exist in the player, not in the Data API.
-        if youtube.key() != nil, !id.hasPrefix("RD") {
-            do { return try await youtube.playlist(id, progress: progress) }
-            catch AppError.searchLimit {} catch AppError.badYouTubeKey(_) {}   // fall back to the player
-        }
+        // Mixes ("RD…") only exist in the player.
         if !id.hasPrefix("RD") {
             // The page has no limit and names every song. The player below lists 200 at most.
             do { if let whole = try await SharePages(send: send).youTubePlaylist(id, progress: progress) { return whole } }
@@ -211,22 +231,13 @@ struct ImportService {
         return ImportJob(name: p.name, source: p.source, url: url, rows: rows, unavailable: p.unavailable)
     }
 
-    /// Reads one known video's details again. Costs no search.
-    private func details(_ id: String) async throws -> VideoCandidate? {
-        if youtube.key() != nil {
-            do { return try await youtube.videos([id])[id] }
-            catch AppError.searchLimit {} catch AppError.badYouTubeKey(_) {}   // the public title will do
-        }
-        return try await youtube.lookUp(id)
-    }
-
     /// Finds a video for one row. Known videos and songs already in the library cost no search.
     func match(_ row: ImportRow, library: [Song], text: String? = nil) async throws -> ImportRow {
         var row = row
         let chosenBefore = row.kept ?? row.track.videoID
         row.kept = nil
         if text == nil, let id = chosenBefore {
-            let video = try await details(id)
+            let video = try await youtube.lookUp(id)
             if let video {
                 row.candidates = [video]; row.chosen = video; row.state = .matched
                 if id == row.track.videoID {

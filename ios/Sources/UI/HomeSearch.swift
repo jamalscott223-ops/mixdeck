@@ -838,7 +838,7 @@ struct FoundListPage: View {
         problem = nil
         do {
             guard let link = ImportLink.parse(item.link) else { throw AppError.invalidLink }
-            let found = try await app.importer.fetch(link, spotify: app.spotify)
+            let found = try await app.importer.fetch(link)
             try Task.checkCancellation()
             ids = library.songs(from: found.tracks).map(\.id)
             list = found

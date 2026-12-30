@@ -32,7 +32,8 @@ struct ImportView: View {
     @State private var showsList = false
     @State private var list = ""
     @State private var discarding: ImportJob?
-    @State private var hasSpotify = false
+    /// The service whose website is open.
+    @State private var browsing: MusicAccount?
     @State private var choosesFile = false
     @FocusState private var isTyping: Bool
 
@@ -41,6 +42,7 @@ struct ImportView: View {
             Form {
                 linkSection
                 problemSection { openList(scroll) }
+                yours
                 unfinished
                 songList
                 supported
@@ -49,6 +51,9 @@ struct ImportView: View {
         }
         .fileImporter(isPresented: $choosesFile, allowedContentTypes: [.commaSeparatedText, .plainText]) { result in
             if case .success(let url) = result { importFile(url) }
+        }
+        .sheet(item: $browsing, onDismiss: retryAfterSignIn) { account in
+            AccountBrowser(account: account) { link in text = link; start() }
         }
         .navigationTitle("Import Playlist")
         .navigationBarTitleDisplayMode(.inline)
@@ -132,7 +137,7 @@ struct ImportView: View {
         if case .failed(let error) = phase {
             Section {
                 switch error {
-                case .needsSpotifySignIn: signIn
+                case .needsSignIn(let account): signIn(account)
                 case .unsupported(let service): unsupported(service, openList: openList)
                 default: ProblemView(error: error, retry: { start() })
                 }
@@ -140,13 +145,24 @@ struct ImportView: View {
         }
     }
 
-    private var signIn: some View {
-        ContentUnavailableView {
-            Label(AppError.needsSpotifySignIn.title, systemImage: "lock")
+    private func signIn(_ account: MusicAccount) -> some View {
+        let problem = AppError.needsSignIn(account)
+        return ContentUnavailableView {
+            Label(problem.title, systemImage: "lock")
         } description: {
-            Text(AppError.needsSpotifySignIn.errorDescription ?? "")
+            Text(problem.errorDescription ?? "")
         } actions: {
-            Button("Sign In to Spotify") { signInThenRetry() }.buttonStyle(.bordered)
+            Button("Sign In") { browsing = account }.buttonStyle(.bordered)
+        }
+    }
+
+    private var yours: some View {
+        Section {
+            ForEach(MusicAccount.allCases) { account in AccountRow(account: account) { browsing = account } }
+        } header: {
+            Text("From Your Account")
+        } footer: {
+            Text("You sign in on the service’s own page. Mixdeck never sees your password.")
         }
     }
 
@@ -191,8 +207,8 @@ struct ImportView: View {
     private var supported: some View {
         Section("Which Links Work") {
             support("checkmark.circle.fill", "YouTube and YouTube Music", "Public and unlisted playlists. No setup.")
-            support("checkmark.circle.fill", "Spotify", "Public playlists of any length, albums and songs. No setup.")
-            support("checkmark.circle.fill", "Apple Music", "Public playlists, albums and songs. The first 100 songs of each.")
+            support("checkmark.circle.fill", "Spotify", "Playlists, albums and songs. Sign in for private ones.")
+            support("checkmark.circle.fill", "Apple Music", "Public playlists, albums and songs. Up to 300 songs, or sign in for longer ones.")
             support("checkmark.circle.fill", "Musi, SoundCloud, Deezer and TIDAL", "Public playlists. No setup.")
             support("doc.on.clipboard", "Demus and Amazon Music", "Their links can’t be read. Paste the songs as a list instead.")
         }
@@ -211,11 +227,8 @@ struct ImportView: View {
     // MARK: Actions
 
     private func appeared() {
-        hasSpotify = !(app.spotify.clientID ?? "").isEmpty
         if app.incomingLink != nil { return takeIncoming() }
-        if app.wantsFile { app.wantsFile = false; choosesFile = true; return }
-        // Back from Settings with Spotify set up: carry on where the user left off.
-        if hasSpotify, phase == .failed(.needsSpotifySetup) { start() }
+        if app.wantsFile { app.wantsFile = false; choosesFile = true }
     }
 
     private func openList(_ scroll: ScrollViewProxy) {
@@ -276,7 +289,7 @@ struct ImportView: View {
         announce("Reading the playlist")
         task = Task {
             do {
-                let playlist = try await app.importer.fetch(link, spotify: app.spotify, progress: { done, total in
+                let playlist = try await app.importer.fetch(link, progress: { done, total in
                     if !Task.isCancelled { phase = .loading(done: done, total: total) }
                 })
                 try Task.checkCancellation()
@@ -287,19 +300,17 @@ struct ImportView: View {
         }
     }
 
-    private func signInThenRetry() {
+    /// Back from the sign-in page: carry on where the user left off.
+    private func retryAfterSignIn() {
+        guard case .failed(.needsSignIn(let account)) = phase else { return }
         Task {
-            do {
-                try await app.spotify.signIn()
-                start()
-            } catch {
-                show(error)
-            }
+            await app.accounts.refresh()
+            if app.accounts.signedIn.contains(account), phase == .failed(.needsSignIn(account)) { start() }
         }
     }
 
     private func show(_ error: Error) {
-        // Closing the sign-in page or tapping Cancel is not a failure.
+        // Tapping Cancel is not a failure.
         if Task.isCancelled || error is CancellationError { return }
         fail(error as? AppError ?? AppError.message(error.localizedDescription))
     }
@@ -358,7 +369,6 @@ struct ImportReview: View {
     @State private var filter = Filter.all
     @State private var hasStarted = false
     @State private var isPaused = false
-    @State private var hasKey = true
     @State private var confirmsDelete = false
     @State private var confirmsAdd = false
     @FocusState private var isNaming: Bool
@@ -372,7 +382,7 @@ struct ImportReview: View {
     }
 
     private var isMatching: Bool { app.matching.contains(jobID) }
-    /// Nothing is searched until the user has seen how many searches it may take.
+    /// Nothing is searched until the user asks for it.
     private func needsGoAhead(_ job: ImportJob) -> Bool { !hasStarted && !isMatching && job.count(.waiting) == job.rows.count && job.rows.contains(where: \.needsSearch) }
 
     private func content(_ job: ImportJob) -> some View {
@@ -450,11 +460,11 @@ struct ImportReview: View {
         if job.unavailable > 0 {
             note("\(job.unavailable == 1 ? "1 entry was" : "\(job.unavailable) entries were") left out because \(job.source) lists them as deleted, private or not songs.")
         }
-        if job.source == "YouTube", !hasKey, job.rows.count + job.unavailable == 200 {
+        if job.source == "YouTube", job.rows.count + job.unavailable == 200 {
             note("YouTube listed 200 songs this time. If your playlist is longer, import the link again later.")
         }
-        if SharePages.firstHundredOnly.contains(job.source), job.rows.count + job.unavailable == 100 {
-            note("\(job.source) shows other apps only the first 100 songs. For a longer playlist, \(job.source == "Spotify" ? "sign in to Spotify under Settings, or " : "")save it as a CSV file with a playlist exporter and open that under Import Playlist.")
+        if let limit = SharePages.visitorLimit[job.source], job.rows.count + job.unavailable == limit {
+            note("\(job.source) showed the first \(limit) songs. If your playlist is longer, sign in to \(job.source) under Import Playlist and import it again.")
         }
         if let id = job.playlistID, let name = library.playlist(id)?.name {
             note("These join “\(name)”, which already has the others.")
@@ -465,12 +475,10 @@ struct ImportReview: View {
     }
 
     private func goAhead(_ job: ImportJob) -> some View {
-        let count = job.rows.filter(\.needsSearch).count, left = SearchBudget.left
-        return Section {
+        Section {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Ready to add").font(.headline)
                 Text("Add the playlist now, and Mixdeck finds each song on YouTube when it plays. To see the matches before you add it, check them first.")
-                if hasKey, count > left { Text("You have \(left) YouTube searches left today. After that, Mixdeck searches without your key.") }
                 Button { resume() } label: { Text("Check Matches First").controlTarget() }.buttonStyle(.borderless)
             }
             .padding(.vertical, 6)
@@ -486,10 +494,6 @@ struct ImportReview: View {
             .font(.subheadline)
             .padding(.vertical, 4)
             .accessibilityElement(children: .combine)
-            switch problem {
-            case .needsYouTubeKey, .badYouTubeKey: Button("Open Settings") { app.open(.settings) }
-            default: EmptyView()
-            }
             Button("Resume Matching") { resume() }
         }
     }
@@ -560,10 +564,7 @@ struct ImportReview: View {
     // MARK: Actions
 
     private func appeared() {
-        hasKey = !(app.importer.youtube.key() ?? "").isEmpty
         guard let job = library.job(jobID), !job.isMatchingDone, !needsGoAhead(job), !isPaused, !isMatching else { return }
-        // Asking again before tomorrow would only fail again.
-        if app.matchProblem == .searchLimit, SearchBudget.left == 0 { return }
         resume()
     }
 
@@ -705,7 +706,6 @@ struct ImportRowView: View {
     @State private var task: Task<Void, Never>?
 
     private var row: ImportRow? { library.job(jobID)?.rows.first { $0.id == rowID } }
-    private var hasKey: Bool { !(app.importer.youtube.key() ?? "").isEmpty }
 
     var body: some View {
         if let row {
@@ -746,8 +746,7 @@ struct ImportRowView: View {
             Button(row.candidates.isEmpty ? "Search" : "Search Again") { retry() }
                 .disabled(isSearching || words.trimmingCharacters(in: .whitespaces).isEmpty)
         } footer: {
-            if hasKey { Text("You have \(SearchBudget.left) of today’s 100 YouTube searches left. Pasting a video link uses none.") }
-            else { Text("You can also paste a YouTube video link.") }
+            Text("You can also paste a YouTube video link.")
         }
     }
 

@@ -279,7 +279,7 @@ final class Library {
 
     // MARK: Backup
 
-    /// A copy of everything except keys and sign-ins, which stay in the Keychain.
+    /// A copy of everything except sign-ins, which belong to the websites.
     func exportBackup() throws -> URL {
         let day = Date().formatted(.iso8601.year().month().day())
         let url = URL.temporaryDirectory.appending(path: "Mixdeck backup \(day).json")

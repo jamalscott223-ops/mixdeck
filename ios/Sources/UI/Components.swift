@@ -748,20 +748,14 @@ struct ProblemView: View {
         } description: {
             Text(error.errorDescription ?? "")
         } actions: {
-            switch error {
-            case .needsYouTubeKey, .badYouTubeKey, .needsSpotifySetup, .spotifyConfig:
-                Button("Open Settings") { app.open(.settings) }.buttonStyle(.bordered)
-            default:
-                if let retry { Button("Try Again", action: retry).buttonStyle(.bordered) }
-            }
+            if case .needsSignIn = error { Button("Open Settings") { app.open(.settings) }.buttonStyle(.bordered) }
+            else if let retry { Button("Try Again", action: retry).buttonStyle(.bordered) }
         }
     }
     private var symbol: String {
         switch error {
         case .offline: "wifi.slash"
-        case .privatePlaylist, .needsSpotifySignIn, .editorialPlaylist: "lock"
-        case .needsYouTubeKey, .badYouTubeKey, .needsSpotifySetup, .spotifyConfig: "key"
-        case .searchLimit: "hourglass"
+        case .privatePlaylist, .needsSignIn: "lock"
         case .unsupported, .invalidLink: "link"
         case .emptyPlaylist, .notFound: "music.note.list"
         case .message: "exclamationmark.triangle"

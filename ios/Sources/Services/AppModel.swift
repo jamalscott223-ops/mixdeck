@@ -35,7 +35,7 @@ final class AppModel {
 
     let library: Library
     let player: WebPlayer
-    let spotify = Spotify()
+    let accounts = Accounts()
     var importer = ImportService()
 
     private(set) var dj: DJState = .off
@@ -92,7 +92,6 @@ final class AppModel {
     @ObservationIgnored private var refusedItems: [QueueItem] = []
     /// YouTube is refusing everything, so nothing is skipped until something plays or the user picks a song.
     @ObservationIgnored private var youTubeRefuses = false
-    @ObservationIgnored private var isRefreshing = false
     @ObservationIgnored private var counted = false
     @ObservationIgnored private var rng = SystemRandomNumberGenerator()
     @ObservationIgnored private var toastTask: Task<Void, Never>?
@@ -731,25 +730,10 @@ final class AppModel {
         library.data = data
     }
 
-    /// YouTube asks apps not to keep its details for more than 30 days without checking them again.
-    func refreshOldDetails() async {
-        guard !isRefreshing else { return }
-        isRefreshing = true
-        defer { isRefreshing = false }
+    /// Matches found weeks ago are looked for again, because videos come and go.
+    func dropOldMatches() {
         let kept = ImportJob.withoutOldDetails(library.data.imports)
         if kept != library.data.imports { library.data.imports = kept }
-        let old = library.data.songs.values.filter { $0.videoID != nil && $0.refreshedAt < Date().addingTimeInterval(-25 * 86400) }.map(\.id)
-        guard !old.isEmpty, importer.youtube.key() != nil, let fresh = try? await importer.youtube.videos(library.songs(old).compactMap(\.videoID)) else { return }
-        // One change to the library, because every change redraws lists and saves.
-        var data = library.data
-        for id in old {
-            guard var s = data.songs[id], let video = s.videoID else { continue }
-            s.refreshedAt = Date()
-            s.unplayable = fresh[video] == nil
-            if let d = fresh[video]?.duration { s.duration = d }
-            data.songs[id] = s
-        }
-        library.data = data
     }
 
     // MARK: Imports
@@ -765,7 +749,7 @@ final class AppModel {
         paths[.library] = [.importStart]
     }
 
-    /// Works through an import until it is done, the user leaves, or YouTube's search limit is reached.
+    /// Works through an import until it is done, the user leaves, or YouTube asks for a break.
     func runMatching(_ id: UUID) async {
         guard !matching.contains(id) else { return }
         matching.insert(id)
@@ -779,8 +763,8 @@ final class AppModel {
                 // The user may have chosen a match themselves during the search.
                 guard library.job(id)?.rows.first(where: { $0.id == row.id })?.state == .waiting else { continue }
                 replace(result, in: id)
-                // Without a key, searches go at the pace of a person.
-                if importer.youtube.key() == nil, result.needsSearch, Matcher.known(row.track, in: owned) == nil { try await Task.sleep(for: .seconds(1)) }
+                // Searches go at the pace of a person.
+                if result.needsSearch, Matcher.known(row.track, in: owned) == nil { try await Task.sleep(for: .seconds(1)) }
             } catch is CancellationError { return }
             catch { matchProblem = error as? AppError ?? .message(error.localizedDescription); return }
         }

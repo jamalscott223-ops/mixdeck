@@ -25,7 +25,8 @@ struct MixdeckApp: App {
                 app.enterForeground()
                 app.receiveSharedLink()
                 app.fillGenres()
-                Task { await app.refreshOldDetails() }
+                app.dropOldMatches()
+                Task { await app.accounts.refresh() }
             case .background:
                 app.enterBackground()
                 app.library.saveNow()

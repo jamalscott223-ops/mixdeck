@@ -298,6 +298,8 @@ final class LinkTests: XCTestCase {
         XCTAssertEqual(ImportLink.parse("https://soundcloud.com/artist/sets/mix?si=1"), URL(string: "https://soundcloud.com/artist/sets/mix").map { .page(.soundCloud($0)) })
         XCTAssertEqual(ImportLink.parse("https://music.amazon.com/playlists/B0"), .unsupported(.amazonMusic))
         XCTAssertEqual(ImportLink.parse("https://open.spotify.com/show/abc"), .unsupported(.notAPlaylist))
+        XCTAssertEqual(ImportLink.parse("https://open.spotify.com/collection/tracks"), URL(string: "https://open.spotify.com/collection/tracks").map { .account(.spotify, $0) })
+        XCTAssertEqual(ImportLink.parse("https://music.apple.com/us/library/playlist/p.abc"), URL(string: "https://music.apple.com/us/library/playlist/p.abc").map { .account(.appleMusic, $0) })
         XCTAssertEqual(ImportLink.parse("https://open.spotify.com/track/abc"), .page(.spotify(.track, "abc")))
         XCTAssertEqual(ImportLink.parse("My list (https://www.youtube.com/playlist?list=PLabc)."), .youtubePlaylist("PLabc"))
         if case .shortLink = ImportLink.parse("https://spotify.link/abc") {} else { XCTFail() }

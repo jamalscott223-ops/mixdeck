@@ -211,7 +211,7 @@ final class MixdeckUITests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'More for '")).allElementsBoundByIndex.map(\.label)
     }
 
-    // MARK: Search without a key, live from YouTube
+    // MARK: Search, live from YouTube
 
     func testSearchWithoutAKey() {
         launch()
@@ -222,7 +222,7 @@ final class MixdeckUITests: XCTestCase {
         // The sample library has this song too, so look for a result that only YouTube has.
         let more = app.buttons["See More on YouTube"]
         let header = app.staticTexts["YouTube"]
-        XCTAssertTrue(header.waitForExistence(timeout: 30), "Results should show without a key")
+        XCTAssertTrue(header.waitForExistence(timeout: 30), "Results should show")
         shot("23 Search results")
         // The last one that isn't behind the tab bar.
         let results = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Invincible' AND NOT (label BEGINSWITH 'More for')")).allElementsBoundByIndex
@@ -248,7 +248,7 @@ final class MixdeckUITests: XCTestCase {
         XCTAssertTrue(artists.waitForExistence(timeout: 10))
         artists.tap()
         let artist = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Daft Punk'")).firstMatch
-        XCTAssertTrue(artist.waitForExistence(timeout: 30), "Artists should show without a key")
+        XCTAssertTrue(artist.waitForExistence(timeout: 30), "Artists should show")
         shot("26 Artists")
         artist.tap()
         XCTAssertTrue(app.buttons["Shuffle"].firstMatch.waitForExistence(timeout: 10))

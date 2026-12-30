@@ -19,7 +19,7 @@ An iPhone music player for YouTube, with playlist import and an optional Auto DJ
 | YouTube and YouTube Music playlists | Yes, any length | Nothing |
 | Spotify playlists, albums and songs | Yes, any length | Nothing |
 | Musi, SoundCloud and Deezer | Yes, any length | Nothing |
-| Apple Music | Yes, the first 100 songs | Nothing |
+| Apple Music | Yes, up to 300 songs. Longer ones after signing in (not tested yet) | Nothing |
 | TIDAL | Yes. Tested up to 50 songs | Nothing |
 | Demus and Amazon Music | No | Their links don't show the songs. Paste the list as text, or open a CSV file |
 
@@ -30,10 +30,12 @@ Songs from other services are matched to a YouTube video the first time they pla
 ## Limits
 
 - Music is meant to keep playing when the phone locks or you leave the app. YouTube normally keeps that for Premium members, so it could stop working at any time.
-- Auto DJ makes clean cuts, not crossfades or beat-matched mixes. YouTube gives apps no raw audio or volume control on iPhone.
-- Searching needs no key. Mixdeck reads YouTube's public results page, which isn't an official interface, so it can stop working when YouTube changes its site. Adding your own free YouTube Data API key makes it use the official search instead (100 searches a day, then the page again).
+- Auto DJ can leave a song early and skip intros, but it can't crossfade or beat-match. YouTube plays one video at a time and iPhones ignore its volume control.
+- Mixdeck reads YouTube's public results page to search. It isn't an official interface, so searching can stop working when YouTube changes its site.
 
-Keys and sign-ins are stored in the iPhone's Keychain. None are in this repository.
+## Signing in
+
+No API keys are needed. For private or very long playlists you can sign in to Spotify or Apple Music under Import Playlist. That opens the service's own website inside the app, so Mixdeck never sees your password, and iOS keeps the sign-in as Safari would. Then open a playlist there and tap Import This Playlist. Google doesn't allow signing in inside other apps, so set a private YouTube playlist to Unlisted and paste its link.
 
 ## Build
 

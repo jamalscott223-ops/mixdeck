@@ -114,7 +114,7 @@ struct MixSettings: View {
                 } header: {
                     Text("Mixing")
                 } footer: {
-                    Text("One song fades out and the next starts right away. YouTube plays one song at a time, so two can’t play over each other.")
+                    Text("Each song makes way a little early and the next starts right away. YouTube plays one song at a time, so two can’t play over each other, and iPhones usually don’t let apps fade it.")
                 }
             }
         }

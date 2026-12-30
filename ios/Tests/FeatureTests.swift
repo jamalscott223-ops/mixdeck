@@ -114,13 +114,6 @@ final class InsightTests: XCTestCase {
 }
 
 final class ServiceTests: XCTestCase {
-    func testYouTubeLengths() {
-        XCTAssertEqual(YouTubeAPI.seconds("PT3M20S"), 200)
-        XCTAssertEqual(YouTubeAPI.seconds("PT1H2M3S"), 3723)
-        XCTAssertEqual(YouTubeAPI.seconds("P1DT1S"), 86_401)
-        XCTAssertNil(YouTubeAPI.seconds("nonsense"))
-    }
-
     func testTidyTitles() {
         func tidy(_ t: String, _ c: String) -> [String] { let r = YouTubeAPI.tidy(title: t, channel: c); return [r.title, r.artist] }
         XCTAssertEqual(tidy("Elektronomia - Sky High | Progressive House | NCS - Copyright Free Music", "NoCopyrightSounds"), ["Sky High", "Elektronomia"])
@@ -128,18 +121,6 @@ final class ServiceTests: XCTestCase {
         XCTAssertEqual(tidy("The Weeknd - Blinding Lights (Official Video)", "TheWeekndVEVO"), ["Blinding Lights", "The Weeknd"])
         XCTAssertEqual(tidy("Semi-Charmed Life", "Third Eye Blind - Topic"), ["Semi-Charmed Life", "Third Eye Blind"])
         XCTAssertEqual(tidy("Hello", "AdeleVEVO"), ["Hello", "Adele"])
-    }
-
-    func testYouTubeErrors() {
-        func error(_ status: Int, _ reason: String, _ message: String = "m") -> AppError {
-            YouTubeAPI.error(status: status, data: Data(#"{"error":{"message":"\#(message)","errors":[{"reason":"\#(reason)"}]}}"#.utf8))
-        }
-        XCTAssertEqual(error(403, "quotaExceeded"), .searchLimit)
-        XCTAssertEqual(error(404, "playlistNotFound"), .notFound("YouTube"))
-        XCTAssertEqual(error(403, "playlistItemsNotAccessible"), .privatePlaylist("YouTube"))
-        XCTAssertEqual(error(400, "badRequest", "API key not valid."), .badYouTubeKey("API key not valid."))
-        XCTAssertEqual(YouTubeAPI.error(status: 429, data: Data()), .searchLimit)
-        XCTAssertEqual(YouTubeAPI.error(status: 500, data: Data()), .message("YouTube: Error 500"))
     }
 
     /// What YouTube's results page looks like, cut down to the parts Mixdeck reads.
@@ -154,56 +135,23 @@ final class ServiceTests: XCTestCase {
     ]}}]}};</script></html>
     """#
 
-    func testSearchWithoutAKeyReadsTheResultsPage() async throws {
+    func testSearchReadsTheResultsPage() async throws {
         let web = FakeWeb { [resultsPage] _ in (200, resultsPage) }
-        let found = try await YouTubeAPI(key: { nil }, send: web.send).search("deaf kev")
+        let found = try await YouTubeAPI(send: web.send).search("deaf kev")
         XCTAssertEqual(found.map(\.id), ["J2X5mJ3HDYE", "ywn9MRus-BE"], "No ads, live streams, Shorts or repeats")
         XCTAssertEqual(found.first?.title, "DEAF KEV - Invincible")
         XCTAssertEqual(found.first?.channel, "NoCopyrightSounds")
         XCTAssertEqual(found.map(\.duration), [274, 36_047])
         XCTAssertEqual(web.count("youtube.com/results"), 1)
-        XCTAssertEqual(web.count("googleapis.com"), 0)
     }
 
     func testUnreadableResultsPageIsAnError() async {
         let web = FakeWeb { _ in (200, "<html>Before you continue</html>") }
-        do { _ = try await YouTubeAPI(key: { nil }, send: web.send).search("x"); XCTFail("Expected an error") }
+        do { _ = try await YouTubeAPI(send: web.send).search("x"); XCTFail("Expected an error") }
         catch { XCTAssertTrue(error is AppError) }
     }
 
-    func testUsedUpKeyFallsBackToTheResultsPage() async throws {
-        let web = FakeWeb { [resultsPage] url in
-            url.host == "www.youtube.com" ? (200, resultsPage) : (403, #"{"error":{"errors":[{"reason":"quotaExceeded"}]}}"#)
-        }
-        let found = try await YouTubeAPI(key: { "test" }, send: web.send).search("deaf kev")
-        XCTAssertEqual(found.count, 2)
-    }
-
-    @MainActor
-    func testSpotifyPage() throws {
-        let json = #"""
-        {"total":5,"next":null,"items":[
-          {"item":{"type":"track","name":"One","duration_ms":200500,"artists":[{"name":"A"},{"name":"B"}]}},
-          {"item":null},
-          {"is_local":true,"item":{"type":"track","name":"Local","duration_ms":1000,"id":null,"artists":[{"name":"Me"}]}},
-          {"item":{"type":"episode","name":"Podcast","duration_ms":1}},
-          {"item":{"type":"track","name":"","artists":[]}}]}
-        """#
-        let tracks = Spotify.tracks(try JSONDecoder().decode(Spotify.Page.self, from: Data(json.utf8)))
-        XCTAssertEqual(tracks.map(\.title), ["One", "Local"])
-        XCTAssertEqual(tracks[0].artist, "A, B")
-        XCTAssertEqual(tracks[0].duration, 200.5)
-    }
-
-    /// The example in RFC 7636, appendix B.
-    @MainActor
-    func testPKCEChallenge() {
-        XCTAssertEqual(Spotify.challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
-        XCTAssertNotEqual(Spotify.random(64), Spotify.random(64))
-    }
-
-    func testFormEncoding() {
-        XCTAssertEqual(String(decoding: Net.form(["a": "x+y&z=1"]), as: UTF8.self), "a=x%2By%26z%3D1")
+    func testAddressEncoding() {
         XCTAssertEqual(Net.url("https://a.b/c", ["q": "1+1 &"]).absoluteString, "https://a.b/c?q=1%2B1%20%26")
     }
 
@@ -215,13 +163,17 @@ final class ServiceTests: XCTestCase {
 final class ImportTests: XCTestCase {
     private let track = ImportedTrack(title: "Blinding Lights", artist: "The Weeknd", duration: 200)
 
+    /// A results page with one video on it.
+    private static func results(_ title: String, _ channel: String, _ seconds: Int) -> String {
+        let clock = "\(seconds / 60):" + String(format: "%02d", seconds % 60)
+        return #"<script>var ytInitialData = {"a":[{"videoRenderer":{"videoId":"abcdefghijk","title":{"runs":[{"text":"\#(title)"}]},"ownerText":{"runs":[{"text":"\#(channel)"}]},"lengthText":{"simpleText":"\#(clock)"}}}]};</script>"#
+    }
+
     private func service(title: String, channel: String, seconds: Int = 201) -> (ImportService, FakeWeb) {
         let web = FakeWeb { url in
-            url.path.hasSuffix("/search")
-                ? (200, #"{"items":[{"id":{"videoId":"abcdefghijk"},"snippet":{"title":"\#(title)","channelTitle":"\#(channel)"}}]}"#)
-                : (200, #"{"items":[{"id":"abcdefghijk","snippet":{"title":"\#(title)"},"contentDetails":{"duration":"PT\#(seconds)S"},"status":{"embeddable":true}}]}"#)
+            url.path == "/results" ? (200, Self.results(title, channel, seconds)) : (200, #"{"title":"\#(title)","author_name":"\#(channel)"}"#)
         }
-        return (ImportService(youtube: YouTubeAPI(key: { "test" }, send: web.send), send: web.send), web)
+        return (ImportService(youtube: YouTubeAPI(send: web.send), send: web.send), web)
     }
 
     func testMatchedReviewAndMissing() async throws {
@@ -247,34 +199,25 @@ final class ImportTests: XCTestCase {
         XCTAssertEqual(row.chosen?.id, "known")
         XCTAssertTrue(web.urls.isEmpty)
         _ = try await s.match(ImportRow(track: track), library: [have], text: "my own words")
-        XCTAssertEqual(web.count("/search"), 1, "The user's own words always search")
-    }
-
-    func testSearchLimitIsReported() async {
-        let web = FakeWeb { _ in (403, #"{"error":{"message":"quota","errors":[{"reason":"quotaExceeded"}]}}"#) }
-        do {
-            _ = try await ImportService(youtube: YouTubeAPI(key: { "test" }, send: web.send)).match(ImportRow(track: track), library: [])
-            XCTFail("Expected an error")
-        } catch { XCTAssertEqual(error as? AppError, .searchLimit) }
+        XCTAssertEqual(web.count("/results"), 1, "The user's own words always search")
     }
 
     @MainActor
-    func testMatchingStopsAtTheLimitAndResumes() async {
+    func testMatchingStopsAtAProblemAndResumes() async {
         let app = makeApp(songs: 0)
         var allowed = 1
-        let web = FakeWeb { url in
-            guard url.path.hasSuffix("/search") else { return (200, #"{"items":[]}"#) }
-            if allowed == 0 { return (403, #"{"error":{"errors":[{"reason":"quotaExceeded"}]}}"#) }
+        let web = FakeWeb { _ in
+            if allowed == 0 { return (403, "Forbidden") }
             allowed -= 1
-            return (200, #"{"items":[{"id":{"videoId":"abcdefghijk"},"snippet":{"title":"Song","channelTitle":"Band - Topic"}}]}"#)
+            return (200, Self.results("Song", "Band - Topic", 200))
         }
-        app.importer = ImportService(youtube: YouTubeAPI(key: { "test" }, send: web.send), send: web.send)
+        app.importer = ImportService(youtube: YouTubeAPI(send: web.send), send: web.send)
         let job = ImportService.job(from: ImportedPlaylist(name: "P", source: "Spotify", tracks: (0..<3).map { _ in ImportedTrack(title: "Song", artist: "Band") }), url: nil)
         app.library.update(job)
         await app.runMatching(job.id)
         XCTAssertEqual(app.library.job(job.id)?.count(.matched), 1)
         XCTAssertEqual(app.library.job(job.id)?.count(.waiting), 2)
-        XCTAssertEqual(app.matchProblem, .searchLimit)
+        XCTAssertNotNil(app.matchProblem)
         allowed = 5
         await app.runMatching(job.id)
         XCTAssertEqual(app.library.job(job.id)?.isMatchingDone, true)
@@ -282,16 +225,16 @@ final class ImportTests: XCTestCase {
     }
 
     @MainActor
-    func testYouTubePlaylistWithoutKeyKeepsOrderAndCountsGaps() async throws {
+    func testYouTubePlaylistKeepsOrderAndCountsGaps() async throws {
         let web = FakeWeb { url in
             let text = url.absoluteString.removingPercentEncoding ?? ""
             if text.contains("playlist?list=") { return (200, #"{"title":"My List","author_name":"Me"}"#) }
             if text.contains("v=bbbbbbbbbbb") { return (401, "Unauthorized") }
             return (200, #"{"title":"\#(text.suffix(11))","author_name":"C"}"#)
         }
-        var s = ImportService(youtube: YouTubeAPI(key: { nil }, send: web.send), send: web.send)
+        var s = ImportService(youtube: YouTubeAPI(send: web.send), send: web.send)
         s.readPlaylist = { _ in ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"] }
-        let p = try await s.fetch(.youtubePlaylist("PLx"), spotify: Spotify())
+        let p = try await s.fetch(.youtubePlaylist("PLx"))
         XCTAssertEqual(p.name, "My List")
         XCTAssertEqual(p.tracks.map(\.videoID), ["aaaaaaaaaaa", "ccccccccccc"])
         XCTAssertEqual(p.unavailable, 1)
@@ -327,7 +270,7 @@ final class ImportTests: XCTestCase {
         XCTAssertEqual(row.state, .matched)
         XCTAssertEqual(row.chosen?.id, "abcdefghijk")
         XCTAssertNil(row.kept)
-        XCTAssertEqual(web.count("/search"), 0)
+        XCTAssertEqual(web.count("/results"), 0)
     }
 
     // MARK: Lists from other services
@@ -346,14 +289,48 @@ final class ImportTests: XCTestCase {
     func testLongSpotifyListReplacesTheFirstHundred() async throws {
         let page = #"<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"state":{"data":{"entity":{"name":"Mix","trackList":[{"title":"A","subtitle":"X"}]}}}}}}</script>"#
         let web = FakeWeb { _ in (200, page) }
-        var s = ImportService(youtube: YouTubeAPI(key: { nil }, send: web.send), send: web.send)
-        s.readSpotify = { _, _ in LongList(tracks: (0..<1500).map { ImportedTrack(title: "T\($0)", artist: "X") }, total: 1501) }
-        let whole = try await s.fetch(.spotifyPlaylist("x"), spotify: Spotify())
+        var s = ImportService(youtube: YouTubeAPI(send: web.send), send: web.send)
+        s.readPage = { _, _, _ in LongList(tracks: (0..<1500).map { ImportedTrack(title: "T\($0)", artist: "X") }, total: 1501) }
+        let whole = try await s.fetch(.spotifyPlaylist("x"))
         XCTAssertEqual(whole.tracks.count, 1500)
         XCTAssertEqual(whole.unavailable, 1)
-        s.readSpotify = { _, _ in throw AppError.offline }
-        let short = try await s.fetch(.spotifyPlaylist("x"), spotify: Spotify())
+        s.readPage = { _, _, _ in throw AppError.offline }
+        let short = try await s.fetch(.spotifyPlaylist("x"))
         XCTAssertEqual(short.tracks.map(\.title), ["A"], "The first songs are better than none")
+    }
+
+    /// Spotify's page says "not found" for a private playlist, which its owner can open after signing in.
+    @MainActor
+    func testPrivatePlaylistNeedsItsOwner() async throws {
+        let web = FakeWeb { _ in (200, #"<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"status":404}}}</script>"#) }
+        var s = ImportService(youtube: YouTubeAPI(send: web.send), send: web.send)
+        s.readPage = { url, _, _ in LongList(name: url.lastPathComponent, tracks: [ImportedTrack(title: "Mine", artist: "Me")], total: 1) }
+        s.isSignedIn = { _ in false }
+        do { _ = try await s.fetch(.spotifyPlaylist("x")); XCTFail("Expected an error") } catch { XCTAssertEqual(error as? AppError, .needsSignIn(.spotify)) }
+        s.isSignedIn = { _ in true }
+        let list = try await s.fetch(.spotifyPlaylist("x"))
+        XCTAssertEqual(list.name, "x")
+        XCTAssertEqual(list.tracks.map(\.title), ["Mine"])
+        let liked = try XCTUnwrap(ImportLink.parse("https://open.spotify.com/collection/tracks"))
+        let songs = try await s.fetch(liked)
+        XCTAssertEqual(songs.source, "Spotify")
+    }
+
+    /// Apple shows visitors 300 songs. Only then is it worth opening the page as the signed-in user.
+    @MainActor
+    func testLongAppleMusicListIsReadWhenSignedIn() async throws {
+        let songs = (0..<300).map { #"{"title":"T\#($0)","artistName":"A"}"# }.joined(separator: ",")
+        let page = #"<script type="application/json" id="serialized-server-data">{"data":[{"data":{"sections":[{"itemKind":"trackLockup","items":[\#(songs)]}]}}]}</script>"#
+        let web = FakeWeb { _ in (200, page) }
+        var s = ImportService(youtube: YouTubeAPI(send: web.send), send: web.send)
+        s.readPage = { _, _, _ in LongList(tracks: (0..<1700).map { ImportedTrack(title: "T\($0)", artist: "A") }, total: 1700) }
+        let link = try XCTUnwrap(ImportLink.parse("https://music.apple.com/us/playlist/x/pl.u-abc"))
+        s.isSignedIn = { _ in false }
+        let visitor = try await s.fetch(link)
+        XCTAssertEqual(visitor.tracks.count, 300)
+        s.isSignedIn = { _ in true }
+        let owner = try await s.fetch(link)
+        XCTAssertEqual(owner.tracks.count, 1700)
     }
 
     /// A Musi list as its site sends it: JSON inside a JSON string.
@@ -368,8 +345,8 @@ final class ImportTests: XCTestCase {
     func testHugeListsFromTwoServicesMixInAutoDJ() async throws {
         let app = makeApp(songs: 0), body = try musi(2000)
         let web = FakeWeb { _ in (200, body) }
-        app.importer = ImportService(youtube: YouTubeAPI(key: { "test" }, send: web.send), send: web.send)
-        let list = try await app.importer.fetch(.page(.musi("abc")), spotify: app.spotify)
+        app.importer = ImportService(youtube: YouTubeAPI(send: web.send), send: web.send)
+        let list = try await app.importer.fetch(.page(.musi("abc")))
         XCTAssertEqual(list.tracks.count, 2000)
         let spotify = ImportedPlaylist(name: "S", source: "Spotify", tracks: (0..<1000).map { ImportedTrack(title: "Other \($0)", artist: "Band \($0 % 200)", duration: 180) })
 
@@ -520,7 +497,7 @@ final class ImportTests: XCTestCase {
 
     @MainActor
     func testUnsupportedLinkExplainsItself() async {
-        do { _ = try await ImportService().fetch(.unsupported(.demus), spotify: Spotify()); XCTFail("Expected an error") }
+        do { _ = try await ImportService().fetch(.unsupported(.demus)); XCTFail("Expected an error") }
         catch { XCTAssertEqual(error as? AppError, .unsupported(.demus)) }
     }
 

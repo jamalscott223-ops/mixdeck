@@ -26,8 +26,8 @@ enum SharedPage: Equatable {
 struct SharePages {
     var send: HTTPSend = Net.live
 
-    /// Services whose page stops after 100 songs, however long the playlist is.
-    static let firstHundredOnly = ["Spotify", "Apple Music"]   // Spotify only when its full page can't be read
+    /// How many songs a service shows people who aren't signed in. Spotify's applies only when its full page can't be read.
+    static let visitorLimit = ["Spotify": 100, "Apple Music": 300]
 
     func playlist(_ page: SharedPage, progress: ImportProgress = { _, _ in }) async throws -> ImportedPlaylist {
         let found: ImportedPlaylist

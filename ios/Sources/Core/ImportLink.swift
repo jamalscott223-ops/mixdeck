@@ -7,6 +7,8 @@ enum ImportLink: Equatable {
     case spotifyPlaylist(String)
     /// Anything else that is read from the public page the link opens.
     case page(SharedPage)
+    /// A page only its signed-in owner can open, such as Liked Songs.
+    case account(MusicAccount, URL)
     /// A share link that must be followed to find the real address.
     case shortLink(URL)
     /// A service we recognise but cannot read from its link.
@@ -40,12 +42,14 @@ enum ImportLink: Equatable {
             let video = host == "youtu.be" ? path.first : query("v") ?? after("shorts") ?? after("live") ?? after("embed")
             return video.flatMap(videoID).map(ImportLink.youtubeVideo)
         case "open.spotify.com", "play.spotify.com":
+            if path.suffix(2) == ["collection", "tracks"], let liked = URL(string: "https://open.spotify.com/collection/tracks") { return .account(.spotify, liked) }
             return after("playlist").map(ImportLink.spotifyPlaylist) ?? item(SharedPage.spotify)
         case "spotify.link", "spotify.app.link", "link.deezer.com", "deezer.page.link", "on.soundcloud.com": return .shortLink(url)
         case "deezer.com": return after("artist").map { .page(.deezer(.artist, $0)) } ?? item(SharedPage.deezer)
         case "tidal.com", "listen.tidal.com": return item(SharedPage.tidal)
         case "feelthemusi.com": return after("playlist").map { .page(.musi($0)) } ?? .unsupported(.notAPlaylist)
         case "music.apple.com":
+            if path.contains("library") { return path.contains("playlist") ? .account(.appleMusic, url) : .unsupported(.notAPlaylist) }
             return ["playlist", "album", "song"].contains { path.contains($0) } ? .page(.appleMusic(url)) : .unsupported(.notAPlaylist)
         case "soundcloud.com":
             // "/artist/sets/name" is a playlist and "/artist/name" a song. Other pages have fixed names.
