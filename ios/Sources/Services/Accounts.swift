@@ -2,14 +2,18 @@ import Observation
 import UIKit
 import WebKit
 
-/// Services the user can sign in to inside Mixdeck, on the service's own website. The password is typed there and Mixdeck never
-/// sees it. iOS keeps the sign-in, as Safari would, and playlists are then read from the pages it opens.
+/// Services the user can sign in to. Spotify and Apple Music open on their own website inside Mixdeck: iOS keeps the sign-in, as
+/// Safari would, and playlists are read from the pages it opens. YouTube uses Google's official sign-in, see `YouTubeAccount`.
+/// The password is typed on the service's page and Mixdeck never sees it.
 enum MusicAccount: String, CaseIterable, Identifiable {
-    case spotify, appleMusic
+    case youtube, spotify, appleMusic
+    /// The ones this build can sign in to.
+    @MainActor static var offered: [MusicAccount] { allCases.filter { $0 != .youtube || YouTubeAccount.shared.isOffered } }
     var id: Self { self }
 
     var name: String {
         switch self {
+        case .youtube: "YouTube"
         case .spotify: "Spotify"
         case .appleMusic: "Apple Music"
         }
@@ -17,19 +21,22 @@ enum MusicAccount: String, CaseIterable, Identifiable {
     /// The page to sign in on. While signed in it leads on to the user's music.
     var start: URL {
         switch self {
+        case .youtube: URL(string: "https://www.youtube.com/")!
         case .spotify: URL(string: "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F")!
         case .appleMusic: URL(string: "https://music.apple.com/")!
         }
     }
     var site: String {
         switch self {
+        case .youtube: "youtube.com"
         case .spotify: "spotify.com"
         case .appleMusic: "apple.com"
         }
     }
     /// A cookie that is only there while someone is signed in. Mixdeck looks at whether it exists, not at what it holds.
-    fileprivate var cookie: String {
+    fileprivate var cookie: String? {
         switch self {
+        case .youtube: nil
         case .spotify: "sp_dc"
         case .appleMusic: "media-user-token"
         }
@@ -48,7 +55,8 @@ final class Accounts {
     static func current() async -> Set<MusicAccount> {
         let cookies = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
         return Set(MusicAccount.allCases.filter { account in
-            cookies.contains { $0.name == account.cookie && account.owns($0.domain) && ($0.expiresDate ?? .distantFuture) > Date() }
+            if account == .youtube { return YouTubeAccount.shared.isSignedIn }
+            return cookies.contains { $0.name == account.cookie && account.owns($0.domain) && ($0.expiresDate ?? .distantFuture) > Date() }
         })
     }
 
@@ -57,8 +65,12 @@ final class Accounts {
         if now != signedIn { signedIn = now }
     }
 
-    /// Forgets everything the service's website stored on this iPhone.
+    /// Forgets the sign-in, and everything the service's website stored on this iPhone.
     func signOut(of account: MusicAccount) async {
+        if account == .youtube {
+            await YouTubeAccount.shared.signOut()
+            return await refresh()
+        }
         let store = WKWebsiteDataStore.default(), kinds = WKWebsiteDataStore.allWebsiteDataTypes()
         let records = await store.dataRecords(ofTypes: kinds).filter { account.owns($0.displayName) }
         await store.removeData(ofTypes: kinds, for: records)

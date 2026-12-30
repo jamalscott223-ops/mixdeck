@@ -68,17 +68,17 @@ private struct AccountSettings: View {
 
     var body: some View {
         Section {
-            ForEach(MusicAccount.allCases) { account in
+            ForEach(MusicAccount.offered) { account in
                 AccountRow(account: account) { browsing = account }
                 if app.accounts.signedIn.contains(account) {
                     Button("Sign Out of \(account.name)", role: .destructive) { leaving = account }
                 }
             }
         } header: { Text("Music Accounts") } footer: {
-            Text("You only need this for private or very long playlists. YouTube needs no account: set a private playlist to Unlisted and import its link.")
+            Text("You only need this for private or very long playlists. Searching and playing work without an account.")
         }
         .sheet(item: $browsing) { account in
-            AccountBrowser(account: account) { link in app.openImport(link, startNow: true) }
+            AccountSheet(account: account) { link in app.openImport(link, startNow: true) }
         }
         .alert("Sign out of \(leaving?.name ?? "")?", isPresented: isPresent($leaving), presenting: leaving) { account in
             Button("Cancel", role: .cancel) {}
@@ -203,7 +203,7 @@ private struct AboutSection: View {
         sent("YouTube", "What you type in Search, the titles and artists of imported songs it has to find, and the videos and playlists you open. YouTube’s player may also collect data and use cookies.")
         sent("Spotify, SoundCloud, Deezer, TIDAL and Musi", "The links you import. SoundCloud also gets your playlist searches, and Deezer your artist searches and the artist Auto DJ or a radio starts from.")
         sent("Apple", "Your album searches, your country for the charts, and the Apple Music links you import.")
-        sent("Your accounts", "If you sign in to Spotify or Apple Music, you do that on their own website, which keeps you signed in as it would in Safari. Sign out here to remove it.")
+        sent("Your accounts", "If you sign in to Spotify or Apple Music, you do that on their own website, which keeps you signed in as it would in Safari. YouTube uses Google’s sign-in, and Mixdeck may only look at your playlists. Sign out here to remove it.")
         sent("MusicBrainz", "Artist names from your library, to find genres.")
         sent("LRCLIB", "The song’s title and artist when you open Lyrics.")
     }

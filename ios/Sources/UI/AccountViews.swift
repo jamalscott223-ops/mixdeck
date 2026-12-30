@@ -9,11 +9,12 @@ struct AccountRow: View {
 
     var body: some View {
         let isIn = app.accounts.signedIn.contains(account)
+        let reason = account == .youtube ? "Sign in for private playlists and liked videos." : "Sign in for private and very long playlists."
         Button(action: open) {
             HStack(spacing: Space.m) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(account.name).foregroundStyle(Color.primary)
-                    Text(isIn ? "Signed in. Tap to choose a playlist." : "Sign in for private and very long playlists.")
+                    Text(isIn ? "Signed in. Tap to choose a playlist." : reason)
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
@@ -23,6 +24,73 @@ struct AccountRow: View {
             .contentShape(.rect)
         }
         .accessibilityIdentifier("account-\(account.rawValue)")
+    }
+}
+
+/// Where the user signs in to a service and picks a playlist. `onImport` gets its address.
+struct AccountSheet: View {
+    let account: MusicAccount
+    let onImport: (String) -> Void
+    var body: some View {
+        if account == .youtube { YouTubeLists(onImport: onImport) } else { AccountBrowser(account: account, onImport: onImport) }
+    }
+}
+
+/// The user's own YouTube playlists, once they are signed in with Google.
+private struct YouTubeLists: View {
+    enum Phase: Equatable { case signedOut, loading, ready([FoundList]), failed(AppError) }
+    let onImport: (String) -> Void
+    @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
+    @State private var phase = YouTubeAccount.shared.isSignedIn ? Phase.loading : .signedOut
+    @State private var attempt = 0
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                switch phase {
+                case .signedOut:
+                    ContentUnavailableView {
+                        Label("Your YouTube playlists", systemImage: "play.rectangle.on.rectangle")
+                    } description: {
+                        Text("Sign in on Google’s own page. Mixdeck can only look at your playlists, and never sees your password.")
+                    } actions: {
+                        Button("Sign In with Google", action: signIn).buttonStyle(.borderedProminent).accessibilityIdentifier("googleSignIn")
+                    }
+                case .loading: ProgressView().controlSize(.large)
+                case .failed(let error): ProblemView(error: error) { attempt += 1 }
+                case .ready(let lists):
+                    List(lists) { list in FoundListRow(item: list, isArtist: false) { dismiss(); onImport(list.link) } }.listStyle(.plain)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .navigationTitle("YouTube")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+        }
+        .task(id: attempt) { if YouTubeAccount.shared.isSignedIn { await load() } }
+    }
+
+    private func signIn() {
+        Task {
+            do {
+                try await YouTubeAccount.shared.signIn()
+                await app.accounts.refresh()
+                attempt += 1
+            } catch { show(error) }
+        }
+    }
+
+    private func load() async {
+        phase = .loading
+        do { phase = .ready(try await YouTubeAccount.shared.playlists()) } catch { show(error) }
+        await app.accounts.refresh()
+    }
+
+    private func show(_ error: Error) {
+        if error is CancellationError { return }   // the user closed Google's page
+        let problem = error as? AppError ?? .message(error.localizedDescription)
+        phase = problem == .needsSignIn(.youtube) ? .signedOut : .failed(problem)
     }
 }
 

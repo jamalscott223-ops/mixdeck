@@ -130,6 +130,9 @@ struct ImportService {
     var send: HTTPSend = Net.live
     /// Opens the full page of a list and reads all of it.
     var readPage: @MainActor (URL, MusicAccount, ImportProgress) async throws -> LongList = { try await ListReader.tracks(at: $0, on: $1, progress: $2) }
+    /// Reads a YouTube playlist as its signed-in owner.
+    var readYouTube: @MainActor (String, ImportProgress) async throws -> ImportedPlaylist = { try await YouTubeAccount.shared.playlist($0, progress: $1) }
+    var offersYouTube: @MainActor () -> Bool = { YouTubeAccount.shared.isOffered }
     var isSignedIn: @MainActor (MusicAccount) async -> Bool = { await Accounts.current().contains($0) }
     var readPlaylist: @MainActor (String) async throws -> [String] = { try await PlaylistReader.videoIDs(in: $0) }
 
@@ -194,9 +197,19 @@ struct ImportService {
     private func youtubePlaylist(_ id: String, progress: ImportProgress) async throws -> ImportedPlaylist {
         // Mixes ("RD…") only exist in the player.
         if !id.hasPrefix("RD") {
+            if await isSignedIn(.youtube) {
+                do { return try await readYouTube(id, progress) }
+                catch is CancellationError { throw CancellationError() }
+                catch where id == YouTubeAccount.likedID { throw error }
+                catch {}   // someone else's playlist may still be public
+            } else if id == YouTubeAccount.likedID, offersYouTube() { throw AppError.needsSignIn(.youtube) }
             // The page has no limit and names every song. The player below lists 200 at most.
             do { if let whole = try await SharePages(send: send).youTubePlaylist(id, progress: progress) { return whole } }
-            catch AppError.privatePlaylist(_) {} catch AppError.notFound(_) {}   // the player explains these better
+            catch let error as AppError where error == .privatePlaylist("YouTube") || error == .notFound("YouTube") {
+                let signedIn = await isSignedIn(.youtube)
+                if offersYouTube(), !signedIn { throw AppError.needsSignIn(.youtube) }
+                // The player explains it better.
+            }
         }
         let ids = try await readPlaylist(id)
         // Titles come one by one, a few at a time.

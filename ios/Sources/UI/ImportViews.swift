@@ -53,7 +53,7 @@ struct ImportView: View {
             if case .success(let url) = result { importFile(url) }
         }
         .sheet(item: $browsing, onDismiss: retryAfterSignIn) { account in
-            AccountBrowser(account: account) { link in text = link; start() }
+            AccountSheet(account: account) { link in text = link; start() }
         }
         .navigationTitle("Import Playlist")
         .navigationBarTitleDisplayMode(.inline)
@@ -158,7 +158,7 @@ struct ImportView: View {
 
     private var yours: some View {
         Section {
-            ForEach(MusicAccount.allCases) { account in AccountRow(account: account) { browsing = account } }
+            ForEach(MusicAccount.offered) { account in AccountRow(account: account) { browsing = account } }
         } header: {
             Text("From Your Account")
         } footer: {
@@ -206,7 +206,7 @@ struct ImportView: View {
 
     private var supported: some View {
         Section("Which Links Work") {
-            support("checkmark.circle.fill", "YouTube and YouTube Music", "Public and unlisted playlists. No setup.")
+            support("checkmark.circle.fill", "YouTube and YouTube Music", YouTubeAccount.shared.isOffered ? "Any playlist. Sign in for private ones." : "Public and unlisted playlists. No setup.")
             support("checkmark.circle.fill", "Spotify", "Playlists, albums and songs. Sign in for private ones.")
             support("checkmark.circle.fill", "Apple Music", "Public playlists, albums and songs. Up to 300 songs, or sign in for longer ones.")
             support("checkmark.circle.fill", "Musi, SoundCloud, Deezer and TIDAL", "Public playlists. No setup.")

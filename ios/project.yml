@@ -11,6 +11,8 @@ settings:
     TARGETED_DEVICE_FAMILY: "1"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     GENERATE_INFOPLIST_FILE: NO
+    # Names Mixdeck to Google for the YouTube sign-in. Not a secret. Empty hides the sign-in.
+    GOOGLE_CLIENT_ID: ""
 targets:
   Mixdeck:
     type: application
@@ -31,6 +33,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSRequiresIPhoneOS: true
         ITSAppUsesNonExemptEncryption: false
+        GoogleClientID: $(GOOGLE_CLIENT_ID)
         UILaunchScreen: {}
         UIBackgroundModes: [audio]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]

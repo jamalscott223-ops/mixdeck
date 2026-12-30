@@ -316,6 +316,57 @@ final class ImportTests: XCTestCase {
         XCTAssertEqual(songs.source, "Spotify")
     }
 
+    /// The user's own playlist: pages of songs, a deleted video, and a sign-in that has run out and is renewed.
+    @MainActor
+    func testYouTubeAccountReadsPrivatePlaylists() async throws {
+        let web = FakeWeb { url in
+            let text = url.absoluteString
+            if url.host == "oauth2.googleapis.com" { return (200, #"{"access_token":"new","expires_in":3599}"#) }
+            if url.path.hasSuffix("/videos") { return (200, #"{"items":[{"id":"aaaaaaaaaaa","contentDetails":{"duration":"PT3M21S"}},{"id":"bbbbbbbbbbb","contentDetails":{"duration":"PT1H"}}]}"#) }
+            if url.path.hasSuffix("/playlists") { return (200, #"{"items":[{"id":"PLx","snippet":{"title":"Mine"},"contentDetails":{"itemCount":3}}]}"#) }
+            let id = text.contains("pageToken=two") ? "bbbbbbbbbbb" : "aaaaaaaaaaa"
+            let gone = text.contains("pageToken=two") ? "" : #",{"snippet":{"title":"Deleted video"},"contentDetails":{"videoId":"ccccccccccc"}}"#
+            let next = text.contains("pageToken=two") ? "" : #""nextPageToken":"two","#
+            return (200, #"{\#(next)"pageInfo":{"totalResults":3},"items":[{"snippet":{"title":"Song","videoOwnerChannelTitle":"Band - Topic"},"contentDetails":{"videoId":"\#(id)"}}\#(gone)]}"#)
+        }
+        let account = YouTubeAccount(clientID: "1-a.apps.googleusercontent.com", tokens: .init(access: "old", refresh: "r", expires: .distantPast))
+        account.send = web.send
+        XCTAssertTrue(account.isSignedIn)
+        let lists = try await account.playlists()
+        XCTAssertEqual(lists.map(\.title), ["Liked Videos", "Mine"])
+        let list = try await account.playlist("PLx") { _, _ in }
+        XCTAssertEqual(list.name, "Mine")
+        XCTAssertEqual(list.tracks.map(\.videoID), ["aaaaaaaaaaa", "bbbbbbbbbbb"])
+        XCTAssertEqual(list.tracks.map(\.duration), [201, 3600])
+        XCTAssertEqual(list.tracks.first?.artist, "Band")
+        XCTAssertEqual(list.unavailable, 1)
+        XCTAssertEqual(web.count("/token"), 1, "One renewal lasts for all requests")
+        await account.signOut()
+        XCTAssertFalse(account.isSignedIn)
+        XCTAssertEqual(web.count("/revoke"), 1)
+        XCTAssertFalse(YouTubeAccount(clientID: "").isOffered)
+    }
+
+    /// The example from the standard for this kind of sign-in, RFC 7636.
+    @MainActor
+    func testSignInChallenge() {
+        XCTAssertEqual(YouTubeAccount.challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+    }
+
+    @MainActor
+    func testLikedVideosNeedYouTubeSignIn() async throws {
+        let web = FakeWeb { _ in (404, "") }
+        var s = ImportService(youtube: YouTubeAPI(send: web.send), send: web.send)
+        s.offersYouTube = { true }
+        s.isSignedIn = { _ in false }
+        let link = try XCTUnwrap(ImportLink.parse("https://www.youtube.com/playlist?list=LL"))
+        do { _ = try await s.fetch(link); XCTFail("Expected an error") } catch { XCTAssertEqual(error as? AppError, .needsSignIn(.youtube)) }
+        s.isSignedIn = { $0 == .youtube }
+        s.readYouTube = { id, _ in ImportedPlaylist(name: id, source: "YouTube", tracks: [ImportedTrack(title: "A", artist: "B", videoID: "aaaaaaaaaaa")]) }
+        let list = try await s.fetch(link)
+        XCTAssertEqual(list.name, "LL")
+    }
+
     /// Apple shows visitors 300 songs. Only then is it worth opening the page as the signed-in user.
     @MainActor
     func testLongAppleMusicListIsReadWhenSignedIn() async throws {

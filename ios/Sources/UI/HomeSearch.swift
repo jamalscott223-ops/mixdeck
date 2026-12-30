@@ -724,7 +724,7 @@ private struct TopResult: View {
     }
 }
 
-private struct FoundListRow: View {
+struct FoundListRow: View {
     let item: FoundList
     let isArtist: Bool
     let open: () -> Void
