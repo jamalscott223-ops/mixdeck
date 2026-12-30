@@ -5,6 +5,11 @@ You need a Windows 10 or 11 PC, an iPhone with **iOS 17.4 or later** (what the c
 Type your Apple ID and password only into iTunes, AltServer or AltStore, on your own PC and iPhone.
 Never put them in a chat, a GitHub page or this project.
 
+> **Sign-in is broken for everyone right now (checked 29 December 2026).** Since about 25 December, AltServer 1.8.7 says
+> "Your account information was entered incorrectly (-20970)" even when the password is right. It is not your account, so
+> don't reset your password. Wait for a newer AltServer from [altstore.io](https://altstore.io), and follow
+> [the report](https://github.com/altstoreio/AltStore/issues/1924). Don't type your Apple ID into unofficial "fixed" copies.
+
 ## 1. Set up the PC (once)
 
 1. Install [iTunes from the Microsoft Store](https://apps.microsoft.com/detail/9pb2mz1zmb1s). See [Which iTunes?](#which-itunes)
