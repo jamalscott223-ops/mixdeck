@@ -185,10 +185,11 @@ private struct PlayerPage: View {
                     PlayerNotice(song: song)
                     Scrubber()
                     Transport()
+                    if app.dj == .off { MixBar() }
                     shortcuts
                 }
                 upNext
-                DJPanel()
+                if app.dj != .off { DJPanel() }
                 radio
             }
             .padding(.horizontal, Space.margin).padding(.top, showsCover ? Space.xs : Space.l).padding(.bottom, Space.xxl)
@@ -501,7 +502,7 @@ struct DJSwitch: View {
                         .accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Auto DJ").font(.headline)
+                    Text("Planned Set").font(.headline)
                     Text(status).font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -560,13 +561,13 @@ struct QueuePage: View {
                 .listRowBackground(Color.clear)
                 if app.dj != .running {
                     Section {
-                        Toggle(isOn: $app.playsSimilar) {
+                        Toggle(isOn: $app.isMixing) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Keep Playing Similar Songs")
-                                Text("Adds more when your queue runs out.").font(.footnote).foregroundStyle(.secondary)
+                                Text("Auto DJ")
+                                Text("Keeps adding songs that fit.").font(.footnote).foregroundStyle(.secondary)
                             }
                         }
-                        .tint(.accent)
+                        .tint(.dj)
                     }
                     .listRowBackground(Color.clear)
                 }
@@ -606,6 +607,7 @@ struct QueuePage: View {
 
     private func sectionName(_ item: QueueItem) -> String? {
         guard let id = item.djSection else { return nil }
+        if id == DJMix.mark { return "Auto DJ" }
         return library.data.sections.first { $0.id == id }?.name
     }
 

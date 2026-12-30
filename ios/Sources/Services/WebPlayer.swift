@@ -25,6 +25,7 @@ final class WebPlayer: NSObject {
     @ObservationIgnored var onRemote: (_ next: Bool) -> Void = { _ in }
     @ObservationIgnored let webView: WKWebView
     @ObservationIgnored private var ready = false
+    @ObservationIgnored private var isFading = false
     /// YouTube's script could not be loaded, so the page has to be loaded again.
     @ObservationIgnored private var pageFailed = false
     @ObservationIgnored private var watchdog: Task<Void, Never>?
@@ -68,7 +69,7 @@ final class WebPlayer: NSObject {
 
     // MARK: Controls
 
-    func load(_ id: String, at start: Double = 0, autoplay: Bool = true) {
+    func load(_ id: String, at start: Double = 0, autoplay: Bool = true, fadesIn: Bool = false) {
         // The ID goes into a script, so nothing but YouTube's own characters may pass.
         guard Self.isSafe(id) else {
             videoID = nil
@@ -83,6 +84,8 @@ final class WebPlayer: NSObject {
         jump = nil
         status = autoplay ? .loading : .paused
         run("\(autoplay ? "loadVideoById" : "cueVideoById")({videoId:'\(id)',startSeconds:\(start)})")
+        isFading = false
+        script(fadesIn ? "ramp(20,100,3000)" : "full()")
         if autoplay { startWatchdog(); holdPageAwake() } else { watchdog?.cancel() }
     }
     /// Stops, with the reason nothing is playing.
@@ -98,16 +101,29 @@ final class WebPlayer: NSObject {
         holdPageAwake()
     }
     func pause() { watchdog?.cancel(); run("pauseVideo()"); needsTap = false; if isPlaying { status = .paused } }
+    /// Turns the video down before the next one takes over. iOS may ignore a web page's volume, and then the song simply ends early.
+    func fadeOut(over seconds: Double) {
+        guard !isFading else { return }
+        isFading = true
+        script("ramp(100,15,\(Int(max(0.2, seconds) * 1000)))")
+    }
+    func stopFading() {
+        guard isFading else { return }
+        isFading = false
+        script("full()")
+    }
     func seek(to seconds: Double) {
+        stopFading()
         position = seconds
         jump = (to: seconds, until: Date().addingTimeInterval(1.5))
         run("seekTo(\(seconds),true)")
     }
     func stop() { watchdog?.cancel(); run("stopVideo()"); needsTap = false; videoID = nil; status = .idle; position = 0; duration = 0 }
 
-    private func run(_ call: String) {
+    private func run(_ call: String) { script("p.\(call)") }
+    private func script(_ text: String) {
         guard ready else { return }   // the page picks up the current state once it is ready
-        webView.evaluateJavaScript("p.\(call)") { _, _ in }
+        webView.evaluateJavaScript(text) { _, _ in }
     }
 
     /// With the phone locked, iOS freezes a silent page within seconds, which is long enough to lose the next song while it
@@ -199,6 +215,18 @@ final class WebPlayer: NSObject {
         onError: function(e) { say('error', e.data); },
         onAutoplayBlocked: function() { say('blocked'); }
       }});
+    }
+    var fade;
+    function full() { clearInterval(fade); p.setVolume(100); }
+    function ramp(from, to, ms) {
+      clearInterval(fade);
+      var start = Date.now();
+      p.setVolume(from);
+      fade = setInterval(function() {
+        var done = Math.min(1, (Date.now() - start) / ms);
+        p.setVolume(Math.round(from + (to - from) * done));
+        if (done === 1) clearInterval(fade);
+      }, 100);
     }
     function tick() { if (p && p.getCurrentTime) say('time', p.getCurrentTime(), p.getDuration()); }
     setInterval(function() { if (p && p.getPlayerState && p.getPlayerState() === 1) tick(); }, 500);

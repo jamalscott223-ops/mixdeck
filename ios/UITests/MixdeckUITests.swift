@@ -132,6 +132,13 @@ final class MixdeckUITests: XCTestCase {
         shot(youTubeRefused ? "07 Mini-player when YouTube refuses" : "07 Mini-player")
         openNowPlaying("Invincible")
         shot("08 Now Playing")
+        let mix = app.buttons["mixButton"]
+        XCTAssertTrue(mix.exists, "Auto DJ should be on the player")
+        mix.tap()
+        shot("08b Auto DJ on the player")
+        XCTAssertEqual(mix.value as? String, "On")
+        mix.tap()
+        XCTAssertEqual(mix.value as? String, "Off")
         app.segmentedControls.buttons["Queue"].tap()
         XCTAssertTrue(labelled("CONTAINS", "On & On").waitForExistence(timeout: 5), "The queue should list the next song")
         shot("09 Queue")

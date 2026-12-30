@@ -55,7 +55,7 @@ final class VideoPlacement {
 
     /// As large as it can be while the title and the buttons still fit below it.
     func coverSize(largeText: Bool) -> CGFloat {
-        let room = bounds.height - Self.headerHeight - Self.pickerHeight - (largeText ? 420 : 310)
+        let room = bounds.height - Self.headerHeight - Self.pickerHeight - (largeText ? 420 : 372)
         return max(180, min(bounds.width - 2 * Space.margin, room))
     }
 }
@@ -161,6 +161,7 @@ struct RouteView: View {
         case .importStart: ImportView()
         case .importJob(let id): ImportReview(jobID: id)
         case .importRow(let job, let row): ImportRowView(jobID: job, rowID: row)
+        case .mixes: MixSettings()
         case .sections: SectionsList()
         case .section(let id): SectionEditor(id: id)
         case .addToPlan(let id): SongPicker(title: "Add to Set") { app, songs in app.addToPlan(songs, block: id) }

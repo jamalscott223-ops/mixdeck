@@ -17,9 +17,12 @@ struct Snapshot: Codable {
     var taste = Taste()
     /// Artists already looked up for a genre, so each is asked about once.
     var genreChecked: Set<String> = []
+    var mixes: [DJMix] = DJMix.starters
+    /// The ID of the mix in use. Anything unknown means the first.
+    var chosenMix = ""
 
     enum CodingKeys: String, CodingKey {
-        case version, songs, library, playlists, sections, history, queue, imports, recentSearches, smart, plays, taste, genreChecked
+        case version, songs, library, playlists, sections, history, queue, imports, recentSearches, smart, plays, taste, genreChecked, mixes, chosenMix
     }
     static let currentVersion = 1
 }
@@ -44,6 +47,8 @@ extension Snapshot {
         plays = r.list(.plays) ?? []
         taste = r.value(.taste, or: Taste())
         genreChecked = Set(r.list(.genreChecked) ?? [])
+        mixes = r.list(.mixes) ?? DJMix.starters
+        chosenMix = r.value(.chosenMix, or: "")
     }
 
     private static func unique(_ ids: [String]) -> [String] {

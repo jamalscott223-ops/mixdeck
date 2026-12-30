@@ -7,7 +7,14 @@ struct AutoDJView: View {
     @State private var editing = EditMode.inactive
 
     var body: some View {
+        @Bindable var app = app
         List {
+            Section {
+                Toggle("Mix on any song", isOn: $app.isMixing).tint(.dj)
+                Button("Mix Settings", systemImage: "slider.horizontal.3") { app.open(.mixes) }
+            } footer: {
+                Text("Play anything, and Auto DJ picks what comes next. It is on the player too.")
+            }
             Section { DJSwitch().padding(.vertical, Space.s) }.listRowBackground(Color.dj.opacity(0.14))
             if library.data.library.isEmpty {
                 empty
@@ -265,7 +272,7 @@ struct SectionEditor: View {
             Text("Mixdeck estimates each song’s energy from its genre. You can correct it in Song Details.")
         }
     }
-    private static func word(_ energy: Int) -> String {
+    static func word(_ energy: Int) -> String {
         switch energy {
         case ...1: "Calm"
         case 2: "Easy"

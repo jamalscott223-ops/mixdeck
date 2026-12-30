@@ -443,6 +443,9 @@ final class SavedDataTests: XCTestCase {
         try assertSavesEverything(smart)
         try assertSavesEverything(taste)
         try assertSavesEverything(queue)
+        let mix = DJMix(name: "M", source: .new, staysClose: true, energy: 4, genre: "rap", blend: 12, intro: 5)
+        XCTAssertEqual(try roundTrip(mix), mix)
+        try assertSavesEverything(mix)
         try assertSavesEverything(Snapshot())
     }
 

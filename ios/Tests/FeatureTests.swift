@@ -470,14 +470,45 @@ final class ImportTests: XCTestCase {
                 : (200, #"{"data":[{"id":1,"name":"Someone"}]}"#)
         }
         app.importer.send = web.send
-        app.playsSimilar = false
+        app.isMixing = false
         let song = try XCTUnwrap(app.library.librarySongs.first)
         app.play(song)
         XCTAssertTrue(app.queue.upNext.isEmpty)
-        app.playsSimilar = true
-        defer { app.playsSimilar = false }
+        app.isMixing = true
+        defer { app.isMixing = false }
         for _ in 0..<100 where app.queue.upNext.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(app.queue.upNext.compactMap { app.library.song($0.songID)?.title }, ["Near"])
+        // Off takes its picks away again, but nothing the user queued.
+        app.library.data.songs["mine"] = Song(id: "mine", title: "Mine", artist: "Me")
+        app.addToQueue(["mine"])
+        app.isMixing = false
+        XCTAssertEqual(app.queue.upNext.map(\.songID), ["mine"])
+        XCTAssertEqual(app.currentSong?.id, song.id)
+    }
+
+    /// Any song will do: nothing has to be in the library.
+    func testMixWorksWithAnEmptyLibrary() async throws {
+        let app = makeApp(songs: 0)
+        let web = FakeWeb { url in
+            url.path.hasSuffix("/radio")
+                ? (200, #"{"data":[{"title":"One","duration":180,"artist":{"name":"A"}},{"title":"Two","duration":180,"artist":{"name":"B"}}]}"#)
+                : (200, #"{"data":[{"id":1,"name":"Someone"}]}"#)
+        }
+        app.importer.send = web.send
+        app.isMixing = false
+        defer { app.isMixing = false }
+        let found = Song(id: "found", title: "Found by searching", artist: "Someone")
+        app.library.keep([found])
+        app.play(found)
+        app.isMixing = true
+        for _ in 0..<100 where app.queue.upNext.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(app.queue.upNext.count, 2)
+        XCTAssertTrue(app.queue.upNext.allSatisfy { $0.djSection == DJMix.mark })
+        XCTAssertEqual(app.currentSong?.id, "found")
+    }
+
+    func testMixTakesTurns() {
+        XCTAssertEqual(DJMix.alternate(["a", "b", "c"], ["x", "a"]), ["a", "x", "b", "c"])
     }
 
     func testSpreadsheetExportIsRead() {

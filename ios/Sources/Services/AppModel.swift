@@ -14,7 +14,7 @@ final class AppModel {
     enum Route: Hashable {
         case playlist(UUID), smart(UUID), editSmart(UUID), songs, liked, history, stats, settings
         case importStart, importJob(UUID), importRow(job: UUID, row: UUID)
-        case sections, section(UUID), addToPlan(UUID), addToPlaylist(UUID), song(String)
+        case mixes, sections, section(UUID), addToPlan(UUID), addToPlaylist(UUID), song(String)
         /// An album, playlist or artist found by a search or in the charts.
         case found(FoundList)
         /// YouTube's own search page.
@@ -55,13 +55,18 @@ final class AppModel {
     private(set) var finding: String?
     /// Whether Now Playing shows the video or the cover.
     var showsVideo = UserDefaults.standard.bool(forKey: "showsVideo") { didSet { UserDefaults.standard.set(showsVideo, forKey: "showsVideo") } }
-    /// Whether similar songs are added when the queue runs out. Off until the user turns it on, because only they change the queue.
-    var playsSimilar = UserDefaults.standard.bool(forKey: "playsSimilar") {
+    /// Auto DJ on any song: it adds songs that fit whatever is playing. Off until the user turns it on, because only they change the queue.
+    var isMixing = UserDefaults.standard.bool(forKey: "isMixing") {
         didSet {
-            UserDefaults.standard.set(playsSimilar, forKey: "playsSimilar")
-            if playsSimilar { addSimilar() }
+            guard isMixing != oldValue else { return }
+            UserDefaults.standard.set(isMixing, forKey: "isMixing")
+            if isMixing { startMixing() } else { stopMixing() }
         }
     }
+    /// The mix the user chose, with its settings.
+    var mix: DJMix { library.data.mixes.first { $0.id.uuidString == library.data.chosenMix } ?? library.data.mixes.first ?? DJMix(name: "Mix") }
+    /// The song the mix began with.
+    @ObservationIgnored private var mixSeed: String?
     /// What is popular now, for Home.
     private(set) var charts = Catalog.Charts()
 
@@ -140,7 +145,7 @@ final class AppModel {
         let step = now - lastPosition
         if step > 0, step < 2 { heard += step; clearRefusals() }
         lastPosition = now
-        if heard > 2 { prepareNext() }
+        if heard > 2 { prepareNext(); blend(at: now) }
     }
 
     var queue: PlayQueue {
@@ -162,6 +167,7 @@ final class AppModel {
         stopRadio()
         // Picking songs by hand is a manual choice, so an active set ends here.
         if dj == .running { setDJ(false) }
+        mixSeed = nil
         queue.play(list, startingAt: start)
         retryCurrent()
         startCurrent()
@@ -206,7 +212,8 @@ final class AppModel {
     }
     func shuffleQueue() { queue.shuffleUpNext(using: &rng) }
 
-    private func startCurrent() {
+    /// `mixed` is true when Auto DJ goes from one song into the next.
+    private func startCurrent(mixed: Bool = false) {
         stopFinding()
         guard let song = currentSong else { return player.stop() }
         counted = false
@@ -217,7 +224,8 @@ final class AppModel {
         if song.unplayable { return advanceAfterFailure(song) }
         if let video = song.videoID {
             loaded = song.id
-            player.load(video)
+            let isLong = (song.duration ?? 0) > 90
+            player.load(video, at: mixed && isLong ? Double(mix.intro) : 0, fadesIn: mixed && mix.blend > 0)
         } else { find(song) }
         stayAwake()
         updateLockScreen()
@@ -357,7 +365,7 @@ final class AppModel {
         clearRefusals()
         closeListen(skipped: false)
         if sleep == .endOfSong { setSleep(nil); return say("Sleep timer finished") }
-        if queue.advance(automatic: true) != nil { startCurrent() }
+        if queue.advance(automatic: true) != nil { startCurrent(mixed: isMixing) }
         else if extendSet(), queue.advance(automatic: true) != nil { startCurrent() }
         else { _ = waitForSimilar() }
     }
@@ -447,6 +455,7 @@ final class AppModel {
     /// Adds the plan to the queue and turns Auto DJ on. `now` puts the set ahead of songs already queued.
     func startSet(now: Bool = false) {
         guard dj == .reviewing, plannedCount > 0 else { return }
+        isMixing = false
         dj = .running
         let hadCurrent = queue.current != nil, finished = player.status == .ended
         let items = plan.flatMap(\.items)
@@ -571,25 +580,75 @@ final class AppModel {
         }
     }
 
-    /// Adds a few similar songs behind the last one in the queue, if the user has turned that on.
+    // MARK: Mixing on from any song
+
+    private func startMixing() {
+        if dj != .off { setDJ(false) }
+        mixSeed = currentSong?.id
+        addSimilar()
+    }
+    /// Off means off: whatever Auto DJ was still going to play leaves the queue. The song that is on carries on.
+    private func stopMixing() {
+        dropPicks()
+        waitsForSimilar = false
+        player.stopFading()
+    }
+    private func dropPicks() {
+        similarTask?.cancel()
+        similarTask = nil
+        queue.remove(Set(queue.upNext.filter { $0.djSection == DJMix.mark }.map(\.id)))
+    }
+    /// Picks again after the settings have changed.
+    func remix() {
+        guard isMixing else { return }
+        dropPicks()
+        addSimilar()
+    }
+
+    /// Leaves a song a little early, as a DJ would. Only when the next one can start right away.
+    private func blend(at now: Double) {
+        let early = Double(mix.blend), left = player.duration - now
+        guard isMixing, early > 0, player.status == .playing, player.duration > 90, left > 0, left <= early + 4,
+              queue.repeatMode != .one, sleep != .endOfSong,
+              let next = queue.upNext.first.flatMap({ library.song($0.songID) }), next.videoID != nil, !next.unplayable else { return player.stopFading() }
+        if left <= early { songEnded() } else { player.fadeOut(over: left - early) }
+    }
+
+    /// Adds a few songs that fit behind the last one in the queue, while Auto DJ is mixing.
     private func addSimilar() {
-        guard playsSimilar, dj != .running, !isBuildingRadio, similarTask == nil, queue.repeatMode == .off, queue.upNext.isEmpty, let song = currentSong else { return }
+        guard isMixing, dj != .running, !isBuildingRadio, similarTask == nil, queue.repeatMode == .off, queue.upNext.count < 3, let song = currentSong else { return }
+        if mixSeed == nil { mixSeed = song.id }
+        let mix = self.mix
+        let model = mix.staysClose ? mixSeed.flatMap { library.song($0) } ?? song : song
         similarTask = Task { [weak self] in
             guard let send = self?.importer.send else { return }
-            let tracks = (try? await SongRadio(send: send).tracks(like: song)) ?? []
+            let tracks = mix.source == .library ? [] : (try? await SongRadio(send: send).tracks(like: model)) ?? []
             guard !Task.isCancelled, let self else { return }
             self.similarTask = nil
             let waited = self.waitsForSimilar
             self.waitsForSimilar = false
-            guard self.playsSimilar, self.dj != .running else { return }
+            guard self.isMixing, self.dj != .running else { return }
             guard self.currentSong?.id == song.id else { return self.addSimilar() }   // another song has started since
-            if self.queue.upNext.isEmpty {
-                var have = Set(self.queue.items.map(\.songID))
-                self.queue.append(songIDs: Array(self.library.songs(from: tracks).map(\.id).filter { have.insert($0).inserted }.prefix(10)))
+            if self.queue.upNext.count < 3 {
+                let picks = self.picks(mix, new: tracks)
+                self.queue.append(picks)
+                if picks.isEmpty, !waited, self.queue.upNext.isEmpty { self.say(mix.source == .library ? "Nothing in your library fits this mix" : "Couldn’t find songs that fit yet") }
             }
             guard waited else { return }
             if self.queue.advance(automatic: false) != nil { self.startCurrent() } else { self.say("No similar songs found") }
         }
+    }
+    /// New songs and the user's own, as the mix asks. Nothing that is queued or was just played, and no artist the user doesn't want.
+    private func picks(_ mix: DJMix, new tracks: [ImportedTrack]) -> [QueueItem] {
+        let have = Set(queue.items.map(\.songID)).union(library.data.history.prefix(20))
+        let taste = library.data.taste
+        let new = library.songs(from: tracks).filter { !have.contains($0.id) && !$0.unplayable && taste.score($0) > -0.6 }.map(\.id)
+        var own: [String] = []
+        if mix.source != .new || new.isEmpty {
+            let section = DJSection(name: "", minutes: 40, energy: mix.energy == 0 ? (currentSong?.energy ?? 3) : mix.energy, genre: mix.genre, familiarity: 0.7)
+            own = DJPlanner.plan(sections: [section], songs: library.librarySongs, avoiding: have, taste: taste, using: &rng).flatMap(\.items).map(\.songID)
+        }
+        return DJMix.alternate(new, own).prefix(10).map { QueueItem(songID: $0, djSection: DJMix.mark) }
     }
     private func waitForSimilar() -> Bool {
         addSimilar()

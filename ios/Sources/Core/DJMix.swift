@@ -1,0 +1,67 @@
+import Foundation
+
+/// How Auto DJ carries on from whatever is playing: what it picks, and how it goes from one song to the next.
+/// The user can keep several and switch between them.
+struct DJMix: Codable, Identifiable, Hashable {
+    enum Source: String, Codable, CaseIterable, Identifiable {
+        case new, both, library
+        var id: Self { self }
+        var label: String {
+            switch self {
+            case .new: "New songs"
+            case .both: "New songs and mine"
+            case .library: "Only my library"
+            }
+        }
+    }
+
+    var id = UUID()
+    var name: String
+    var source = Source.both
+    /// Every pick resembles the first song. Otherwise each one resembles the song before it, so the mix wanders.
+    var staysClose = false
+    /// For songs from the library, 1 to 5. 0 means any.
+    var energy = 0
+    /// For songs from the library. Empty means any.
+    var genre = ""
+    /// Seconds before its end that a song makes way for the next.
+    var blend = 8
+    /// Seconds skipped at the start of the next song.
+    var intro = 0
+
+    enum CodingKeys: String, CodingKey { case id, name, source, staysClose, energy, genre, blend, intro }
+
+    /// Marks what Auto DJ added to the queue this way, so songs the user queued are never touched.
+    static let mark = UUID(uuidString: "D1D1D1D1-0000-4000-8000-000000000001")!
+    static let blends = [0, 4, 8, 12, 20]
+    static let intros = [0, 5, 10, 15]
+
+    static var starters: [DJMix] {
+        [DJMix(name: "Smooth"),
+         DJMix(name: "Party", staysClose: true, energy: 5, blend: 12, intro: 10),
+         DJMix(name: "Discover", source: .new, blend: 4)]
+    }
+
+    /// What decides the songs. The rest can change without picking again.
+    var choices: [String] { [source.rawValue, String(staysClose), String(energy), genre] }
+
+    /// Takes turns between new songs and the user's own.
+    static func alternate(_ a: [String], _ b: [String]) -> [String] {
+        var seen = Set<String>()
+        return (0..<max(a.count, b.count)).flatMap { i in [a, b].compactMap { i < $0.count ? $0[i] : nil } }.filter { seen.insert($0).inserted }
+    }
+}
+
+extension DJMix {
+    init(from decoder: Decoder) throws {
+        let r = try SafeReader(decoder, CodingKeys.self)
+        id = r.value(.id, or: UUID())
+        name = r.value(.name, or: "Mix")
+        source = r.value(.source, or: .both)
+        staysClose = r.value(.staysClose, or: false)
+        energy = min(5, max(0, r.value(.energy, or: 0)))
+        genre = r.value(.genre, or: "")
+        blend = min(30, max(0, r.value(.blend, or: 8)))
+        intro = min(30, max(0, r.value(.intro, or: 0)))
+    }
+}
