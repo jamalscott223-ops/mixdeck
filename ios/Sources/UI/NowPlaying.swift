@@ -172,14 +172,22 @@ private struct PlayerPage: View {
     let showsCover: Bool
     let open: (NowPlayingView.Page) -> Void
     @Environment(AppModel.self) private var app
+    @Environment(WebPlayer.self) private var player
     @Environment(Panels.self) private var panels
     @Environment(VideoPlacement.self) private var placement
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    /// Smaller while a notice shows, so the controls and Auto DJ stay on screen.
+    private var coverSize: CGFloat {
+        let full = placement.coverSize(largeText: typeSize.isAccessibilitySize)
+        if case .failed = player.status { return full * 0.6 }
+        return full
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: Space.xl) {
-                if showsCover { CoverArt(song: song, size: placement.coverSize(largeText: typeSize.isAccessibilitySize)) }
+                if showsCover { CoverArt(song: song, size: coverSize) }
                 VStack(spacing: Space.m) {
                     title
                     PlayerNotice(song: song)

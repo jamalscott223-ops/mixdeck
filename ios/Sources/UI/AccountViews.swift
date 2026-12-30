@@ -15,7 +15,7 @@ struct AccountRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(account.name).foregroundStyle(Color.primary)
                     Text(isIn ? "Signed in. Tap to choose a playlist." : reason)
-                        .font(.subheadline).foregroundStyle(.secondary)
+                        .font(.subheadline).foregroundStyle(Color.secondary)
                 }
                 Spacer(minLength: 0)
                 if isIn { Image(systemName: "checkmark.circle.fill").foregroundStyle(.accent).accessibilityHidden(true) }
