@@ -104,12 +104,13 @@ enum ListReader {
         var found: [Int: ImportedTrack] = [:]
         var name = "", total = 0, seen = Set<Int>()
         var quiet = 0
-        // The page gets 20 seconds to appear, then 8 seconds without a new row means the end or a problem. Counted in steps,
-        // not by the clock, so time the phone spent asleep doesn't count.
-        while quiet < (seen.isEmpty ? 110 : 44) {
+        // The page gets 20 seconds to appear, then 8 seconds without a new row means the end or a problem. Apple Music sends a
+        // hundred songs at a time and can take longer than that, so after a full hundred it gets 20 seconds too. Counted in
+        // steps, not by the clock, so time the phone spent asleep doesn't count.
+        while quiet < (seen.isEmpty || (service == .appleMusic && seen.count % 100 == 0) ? 110 : 44) {
             try await Task.sleep(for: .milliseconds(180))
             quiet += 1
-            guard let step = try? await view.callAsyncJavaScript(script, contentWorld: .defaultClient) as? [String: Any],
+            guard let step = try? await view.callAsyncJavaScript(script, arguments: ["from": seen.count], contentWorld: .defaultClient) as? [String: Any],
                   let rows = step["rows"] as? [[String: Any]] else { continue }
             total = max(total, (step["total"] as? NSNumber)?.intValue ?? 0)
             if let title = step["name"] as? String, !title.isEmpty { name = title }
@@ -149,12 +150,13 @@ enum ListReader {
     return {total: Math.max(0, Number(list.getAttribute('aria-rowcount')) - 1), rows: out, name: title ? title.textContent : ''};
     """
 
-    /// Apple Music keeps every row it has drawn and adds more at the bottom, without saying how many are to come.
+    /// Apple Music keeps every row it has drawn and adds more at the bottom, without saying how many are to come. Only the rows
+    /// after the first `from` are read, so long lists stay quick.
     private static let appleMusic = """
-    const rows = [...document.querySelectorAll('[data-testid="track-list-item"]')];
+    const rows = [...document.querySelectorAll('[data-testid="track-list-item"]')].slice(from);
     const out = rows.map((r, i) => {
       const text = s => { const e = r.querySelector(s); return e ? e.textContent.trim() : ''; }, img = r.querySelector('source');
-      return {row: Number(r.dataset.row || i), title: text('[data-testid="track-title"]'),
+      return {row: Number(r.dataset.row || from + i), title: text('[data-testid="track-title"]'),
               artist: text('[data-testid="track-title-by-line"]') || text('[data-testid="track-column-secondary"]'),
               length: text('[data-testid="track-duration"]'), art: img ? img.srcset.split(' ')[0] : ''};
     });

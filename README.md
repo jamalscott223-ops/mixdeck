@@ -19,7 +19,7 @@ An iPhone music player for YouTube, with playlist import and an optional Auto DJ
 | YouTube and YouTube Music playlists | Yes, any length | Nothing |
 | Spotify playlists, albums and songs | Yes, any length | Nothing |
 | Musi, SoundCloud and Deezer | Yes, any length | Nothing |
-| Apple Music | Yes, up to 300 songs. Longer ones after signing in (not tested yet) | Nothing |
+| Apple Music | Yes, any length (tested with 2,097 songs) | Nothing |
 | TIDAL | Yes. Tested up to 50 songs | Nothing |
 | Demus and Amazon Music | No | Their links don't show the songs. Paste the list as text, or open a CSV file |
 
@@ -35,7 +35,7 @@ Songs from other services are matched to a YouTube video the first time they pla
 
 ## Signing in
 
-You never have to paste an API key. For private or very long playlists you can sign in to Spotify or Apple Music under Import Playlist. That opens the service's own website inside the app, so Mixdeck never sees your password, and iOS keeps the sign-in as Safari would. Then open a playlist there and tap Import This Playlist.
+You never have to paste an API key. For private playlists you can sign in to Spotify or Apple Music under Import Playlist. That opens the service's own website inside the app, so Mixdeck never sees your password, and iOS keeps the sign-in as Safari would. Then open a playlist there and tap Import This Playlist.
 
 YouTube uses Google's official sign-in sheet, which gives Mixdeck read-only access to your playlists and liked videos. It needs a client ID, which names the app to Google and isn't a secret. Create one for iOS in Google's [Personal mode](https://support.google.com/cloud/answer/15549945), turn on the YouTube Data API v3 in the same project, and put the ID in `GOOGLE_CLIENT_ID` in `ios/project.yml`. Only the Google account that created it can sign in. Without an ID the YouTube sign-in is hidden, and public and unlisted links still work.
 

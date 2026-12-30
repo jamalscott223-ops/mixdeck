@@ -9,7 +9,7 @@ struct AccountRow: View {
 
     var body: some View {
         let isIn = app.accounts.signedIn.contains(account)
-        let reason = account == .youtube ? "Sign in for private playlists and liked videos." : "Sign in for private and very long playlists."
+        let reason = account == .youtube ? "Sign in for private playlists and liked videos." : "Sign in for private playlists."
         Button(action: open) {
             HStack(spacing: Space.m) {
                 VStack(alignment: .leading, spacing: 2) {

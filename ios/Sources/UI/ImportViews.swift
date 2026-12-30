@@ -208,7 +208,7 @@ struct ImportView: View {
         Section("Which Links Work") {
             support("checkmark.circle.fill", "YouTube and YouTube Music", YouTubeAccount.shared.isOffered ? "Any playlist. Sign in for private ones." : "Public and unlisted playlists. No setup.")
             support("checkmark.circle.fill", "Spotify", "Playlists, albums and songs. Sign in for private ones.")
-            support("checkmark.circle.fill", "Apple Music", "Public playlists, albums and songs. Up to 300 songs, or sign in for longer ones.")
+            support("checkmark.circle.fill", "Apple Music", "Playlists, albums and songs. Sign in for private ones.")
             support("checkmark.circle.fill", "Musi, SoundCloud, Deezer and TIDAL", "Public playlists. No setup.")
             support("doc.on.clipboard", "Demus and Amazon Music", "Their links can’t be read. Paste the songs as a list instead.")
         }
@@ -463,12 +463,18 @@ struct ImportReview: View {
         if job.source == "YouTube", job.rows.count + job.unavailable == 200 {
             note("YouTube listed 200 songs this time. If your playlist is longer, import the link again later.")
         }
-        if let limit = SharePages.visitorLimit[job.source], job.rows.count + job.unavailable == limit {
-            note("\(job.source) showed the first \(limit) songs. If your playlist is longer, sign in to \(job.source) under Import Playlist and import it again.")
+        if mayBeCutShort(job) {
+            note("\(job.source) listed \(job.rows.count + job.unavailable) songs this time. If your playlist is longer, import the link again.")
         }
         if let id = job.playlistID, let name = library.playlist(id)?.name {
             note("These join “\(name)”, which already has the others.")
         }
+    }
+    /// The full page couldn't be opened, or Apple Music stopped right after sending a hundred songs.
+    private func mayBeCutShort(_ job: ImportJob) -> Bool {
+        guard let limit = SharePages.visitorLimit[job.source] else { return false }
+        let count = job.rows.count + job.unavailable
+        return count == limit || (job.source == "Apple Music" && count > limit && count % 100 == 0)
     }
     private func note(_ text: String) -> some View {
         Label(text, systemImage: "info.circle").font(.footnote).foregroundStyle(.secondary)

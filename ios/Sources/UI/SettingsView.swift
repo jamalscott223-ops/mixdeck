@@ -75,7 +75,7 @@ private struct AccountSettings: View {
                 }
             }
         } header: { Text("Music Accounts") } footer: {
-            Text("You only need this for private or very long playlists. Searching and playing work without an account.")
+            Text("You only need this for private playlists. Searching and playing work without an account.")
         }
         .sheet(item: $browsing) { account in
             AccountSheet(account: account) { link in app.openImport(link, startNow: true) }

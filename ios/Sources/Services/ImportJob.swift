@@ -158,8 +158,8 @@ struct ImportService {
             return list
         case .page(.appleMusic(let url)):
             var list = try await SharePages(send: send).playlist(.appleMusic(url), progress: progress)
-            // Apple shows visitors the first 300 songs, and people who are signed in all of them.
-            if list.tracks.count + list.unavailable >= SharePages.visitorLimit["Apple Music", default: 0], await isSignedIn(.appleMusic),
+            // The page's own data stops at 300 songs. The rest load while scrolling, for visitors too.
+            if list.tracks.count + list.unavailable >= SharePages.visitorLimit["Apple Music", default: 0],
                let whole = try? await readPage(url, .appleMusic, progress), whole.tracks.count > list.tracks.count {
                 list.tracks = whole.tracks
                 list.unavailable = max(0, whole.total - whole.tracks.count)

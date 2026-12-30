@@ -367,9 +367,9 @@ final class ImportTests: XCTestCase {
         XCTAssertEqual(list.name, "LL")
     }
 
-    /// Apple shows visitors 300 songs. Only then is it worth opening the page as the signed-in user.
+    /// Apple's page data stops at 300 songs. The rest come from scrolling through it, signed in or not.
     @MainActor
-    func testLongAppleMusicListIsReadWhenSignedIn() async throws {
+    func testLongAppleMusicListIsReadToTheEnd() async throws {
         let songs = (0..<300).map { #"{"title":"T\#($0)","artistName":"A"}"# }.joined(separator: ",")
         let page = #"<script type="application/json" id="serialized-server-data">{"data":[{"data":{"sections":[{"itemKind":"trackLockup","items":[\#(songs)]}]}}]}</script>"#
         let web = FakeWeb { _ in (200, page) }
@@ -377,11 +377,11 @@ final class ImportTests: XCTestCase {
         s.readPage = { _, _, _ in LongList(tracks: (0..<1700).map { ImportedTrack(title: "T\($0)", artist: "A") }, total: 1700) }
         let link = try XCTUnwrap(ImportLink.parse("https://music.apple.com/us/playlist/x/pl.u-abc"))
         s.isSignedIn = { _ in false }
-        let visitor = try await s.fetch(link)
-        XCTAssertEqual(visitor.tracks.count, 300)
-        s.isSignedIn = { _ in true }
-        let owner = try await s.fetch(link)
-        XCTAssertEqual(owner.tracks.count, 1700)
+        let whole = try await s.fetch(link)
+        XCTAssertEqual(whole.tracks.count, 1700)
+        s.readPage = { _, _, _ in throw AppError.message("No page") }
+        let start = try await s.fetch(link)
+        XCTAssertEqual(start.tracks.count, 300, "The first songs are better than none")
     }
 
     /// A Musi list as its site sends it: JSON inside a JSON string.

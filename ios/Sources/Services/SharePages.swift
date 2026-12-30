@@ -26,7 +26,7 @@ enum SharedPage: Equatable {
 struct SharePages {
     var send: HTTPSend = Net.live
 
-    /// How many songs a service shows people who aren't signed in. Spotify's applies only when its full page can't be read.
+    /// How many songs a service's quick page lists. The rest come from its full page, so this only shows when that can't be read.
     static let visitorLimit = ["Spotify": 100, "Apple Music": 300]
 
     func playlist(_ page: SharedPage, progress: ImportProgress = { _, _ in }) async throws -> ImportedPlaylist {
