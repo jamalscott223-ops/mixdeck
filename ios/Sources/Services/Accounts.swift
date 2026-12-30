@@ -159,7 +159,8 @@ enum ListReader {
               length: text('[data-testid="track-duration"]'), art: img ? img.srcset.split(' ')[0] : ''};
     });
     const page = document.querySelector('#scrollable-page');
-    if (page) page.scrollTop = page.scrollHeight;
+    // More songs load when the bottom comes into view, so it has to leave and come back.
+    if (page) { const up = page.scrollTop > page.scrollHeight - page.clientHeight - 200; page.scrollTop = up ? page.scrollHeight - page.clientHeight - 1500 : page.scrollHeight; }
     const title = document.querySelector('main h1');
     return {total: 0, rows: out, name: title ? title.textContent.trim() : ''};
     """
