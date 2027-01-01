@@ -7,8 +7,7 @@ name: Build iOS app
 
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
+    branches: [sound-probe]
   pull_request:
   workflow_dispatch:
 
@@ -142,199 +141,14 @@ jobs:
             | tee "$RUNNER_TEMP/results/test-build.log" | xcbeautify --renderer github-actions \
             || { grep -E 'error:' "$RUNNER_TEMP/results/test-build.log" | sort -u | head -40; exit 1; }
 
-      - name: Run unit tests
+      - name: Probe
         working-directory: ios
         env:
           UDID: ${{ steps.simulator.outputs.udid }}
         run: |
-          xcodebuild test-without-building -project Mixdeck.xcodeproj -scheme Mixdeck \
-            -only-testing:MixdeckTests \
-            -destination "platform=iOS Simulator,id=$UDID" \
-            -derivedDataPath "$RUNNER_TEMP/test-build" \
-            -resultBundlePath "$RUNNER_TEMP/results/UnitTests.xcresult" \
-            -parallel-testing-enabled NO \
-            | tee "$RUNNER_TEMP/results/unit-tests.log" | xcbeautify --renderer github-actions
-
-      - name: Build for iPhone without signing
-        working-directory: ios
-        run: |
-          xcodebuild build -project Mixdeck.xcodeproj -scheme Mixdeck -configuration Release \
-            -sdk iphoneos -destination "generic/platform=iOS" \
-            -derivedDataPath "$RUNNER_TEMP/release-build" \
-            CODE_SIGNING_ALLOWED=NO \
-            | tee "$RUNNER_TEMP/results/release-build.log" | xcbeautify --renderer github-actions
-
-      - name: Sign ad hoc and package both IPAs
-        run: |
-          built="$RUNNER_TEMP/release-build/Build/Products/Release-iphoneos/Mixdeck.app"
-          mkdir -p "$RUNNER_TEMP/ipa" "$RUNNER_TEMP/full/Payload" "$RUNNER_TEMP/noshare/Payload"
-
-          # Full app. The extension is signed first because the app's signature covers it.
-          app="$RUNNER_TEMP/full/Payload/Mixdeck.app"
-          ditto "$built" "$app"
-          codesign --force --sign - --entitlements ios/MixdeckShare.entitlements \
-            "$app/PlugIns/MixdeckShare.appex"
-          codesign --force --sign - --entitlements ios/Mixdeck.entitlements "$app"
-          codesign --verify --deep --strict --verbose=2 "$app"
-          (cd "$RUNNER_TEMP/full" && zip -qry "$RUNNER_TEMP/ipa/Mixdeck.ipa" Payload)
-
-          # Fallback without the share extension or the App Group.
-          app="$RUNNER_TEMP/noshare/Payload/Mixdeck.app"
-          ditto "$built" "$app"
-          rm -rf "$app/PlugIns"
-          codesign --force --sign - "$app"
-          codesign --verify --deep --strict --verbose=2 "$app"
-          (cd "$RUNNER_TEMP/noshare" && zip -qry "$RUNNER_TEMP/ipa/Mixdeck-NoShare.ipa" Payload)
-
-      - name: Check both IPAs
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          {
-            python3 scripts/verify_ipa.py "$RUNNER_TEMP/ipa/Mixdeck.ipa" --version "$VERSION"
-            echo
-            python3 scripts/verify_ipa.py "$RUNNER_TEMP/ipa/Mixdeck-NoShare.ipa" --no-share --version "$VERSION"
-          } | tee "$RUNNER_TEMP/summary.txt"
-          { echo '```'; cat "$RUNNER_TEMP/summary.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: Mixdeck-ipa
-          path: ${{ runner.temp }}/ipa
-          if-no-files-found: error
-
-      - name: Open the app and take a screenshot
-        env:
-          UDID: ${{ steps.simulator.outputs.udid }}
-        run: |
-          xcrun simctl install "$UDID" \
-            "$RUNNER_TEMP/test-build/Build/Products/Debug-iphonesimulator/Mixdeck.app"
-          xcrun simctl launch "$UDID" app.mixdeck.player
-          sleep 10
-          xcrun simctl io "$UDID" screenshot "$RUNNER_TEMP/screenshots/launch.png"
-          if ! xcrun simctl spawn "$UDID" launchctl list | grep app.mixdeck.player; then
-            echo "::warning::Mixdeck was not running 10 seconds after launch. Check launch.png."
-          fi
-
-      # Last, so a network hiccup here cannot hide the results above. A failure still fails
-      # the job and blocks the release.
-      - name: Run UI tests
-        if: ${{ !cancelled() && steps.test-build.outcome == 'success' }}
-        working-directory: ios
-        env:
-          UDID: ${{ steps.simulator.outputs.udid }}
-        run: |
-          xcodebuild test-without-building -project Mixdeck.xcodeproj -scheme Mixdeck \
-            -only-testing:MixdeckUITests \
-            -destination "platform=iOS Simulator,id=$UDID" \
-            -derivedDataPath "$RUNNER_TEMP/test-build" \
-            -resultBundlePath "$RUNNER_TEMP/results/UITests.xcresult" \
-            -parallel-testing-enabled NO \
-            | tee "$RUNNER_TEMP/results/ui-tests.log" | xcbeautify --renderer github-actions
-
-      - name: Collect screenshots taken by tests
-        if: ${{ !cancelled() }}
-        run: |
-          for name in UnitTests UITests; do
-            bundle="$RUNNER_TEMP/results/$name.xcresult"
-            [ -d "$bundle" ] || continue
-            xcrun xcresulttool export attachments --path "$bundle" \
-              --output-path "$RUNNER_TEMP/screenshots/$name" || echo "No attachments in $name"
-          done
-
-      - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
-        with:
-          name: test-results
-          path: ${{ runner.temp }}/results
-          retention-days: 14
-
-      - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
-        with:
-          name: screenshots
-          path: ${{ runner.temp }}/screenshots
-          retention-days: 14
-
-  release:
-    name: Publish GitHub Release
-    needs: build
-    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    env:
-      TAG: ${{ github.ref_name }}
-      VERSION: ${{ needs.build.outputs.version }}
-      REPO: ${{ github.repository }}
-      OWNER: ${{ github.repository_owner }}
-      PRIVATE: ${{ github.event.repository.private }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: Mixdeck-ipa
-          path: download
-
-      - name: Prepare the release files
-        run: |
-          if [ "$TAG" != "v$VERSION" ]; then
-            echo "::error::Tag $TAG does not match app version $VERSION"
-            exit 1
-          fi
-          mkdir release
-          ipa="release/Mixdeck-$VERSION.ipa"
-          noshare="release/Mixdeck-$VERSION-NoShare.ipa"
-          mv download/Mixdeck.ipa "$ipa"
-          mv download/Mixdeck-NoShare.ipa "$noshare"
-          {
-            python3 scripts/verify_ipa.py "$ipa" --version "$VERSION"
-            echo
-            python3 scripts/verify_ipa.py "$noshare" --no-share --version "$VERSION"
-          } | tee summary.txt
-          {
-            echo "**iPhone install (iOS 17 or later):** download \`Mixdeck-$VERSION.ipa\` below, then follow"
-            echo "[the install steps](https://github.com/$REPO/blob/$TAG/docs/INSTALL.md)."
-            echo
-            echo "If it will not install, use \`Mixdeck-$VERSION-NoShare.ipa\`. It is the same app"
-            echo "without the button in the iPhone share menu."
-            echo
-            echo "**What's new**"
-            echo
-            cat docs/WHATS-NEW.txt
-            echo
-            echo '```'
-            cat summary.txt
-            echo '```'
-          } > notes.md
-
-          # AltStore cannot download from a private repository, so a source would not work there.
-          if [ "$PRIVATE" = "true" ]; then
-            echo "::notice::Private repository: altstore-source.json was not made."
-            exit 0
-          fi
-          icon=$(find ios -path '*AppIcon.appiconset/*' -name '*.png' | sort | head -n 1)
-          if [ -z "$icon" ]; then
-            echo "::error::No app icon PNG found under ios/"
-            exit 1
-          fi
-          cp "$icon" release/icon.png
-          base="https://github.com/$REPO/releases/download/$TAG"
-          python3 scripts/make_source.py "$ipa" \
-            --download-url "$base/Mixdeck-$VERSION.ipa" \
-            --icon-url "$base/icon.png" \
-            --website "https://github.com/$REPO" \
-            --developer "$OWNER" \
-            --notes "$(cat docs/WHATS-NEW.txt)" \
-            --output release/altstore-source.json
-
-      - name: Create the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$TAG" release/* --repo "$REPO" --verify-tag \
-            --title "Mixdeck $VERSION" --notes-file notes.md
+          python3 ../probe/server.py & sleep 2
+          curl -sI http://localhost:8099/a.mp4 -X GET | head -5
+          perl -e 'alarm 600; exec @ARGV' xcodebuild test-without-building -project Mixdeck.xcodeproj -scheme Mixdeck -only-testing:MixdeckTests/ProbeTests \
+            -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$RUNNER_TEMP/test-build" -parallel-testing-enabled NO > probe.log 2>&1 || true
+          grep PROBE probe.log | while IFS= read -r l; do echo "::notice::$l"; done
+          tail -30 probe.log

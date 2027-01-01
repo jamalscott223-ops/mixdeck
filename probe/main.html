@@ -1,0 +1,5 @@
+<meta name=viewport content="width=device-width"><body><iframe id=A src="http://127.0.0.1:8099/frame.html" allow="autoplay; microphone"></iframe><iframe id=B src="http://127.0.0.1:8099/frame.html" allow="autoplay"></iframe><script>
+var n=0,w={};onmessage=e=>{if(w[e.data.id])w[e.data.id](e.data.r)};
+function run(f,js){return new Promise(r=>{var i=++n;w[i]=r;setTimeout(()=>r('TIMEOUT'),8000);document.getElementById(f).contentWindow.postMessage({id:i,js:js},'*')})}
+var nap=s=>new Promise(r=>setTimeout(r,s*1000));
+</script>

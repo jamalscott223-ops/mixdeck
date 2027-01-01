@@ -36,6 +36,7 @@ targets:
         GoogleClientID: $(GOOGLE_CLIENT_ID)
         UILaunchScreen: {}
         UIBackgroundModes: [audio]
+        NSAppTransportSecurity: { NSAllowsArbitraryLoads: true }
         # The app icon's menu. The types are in Intents.swift.
         UIApplicationShortcutItems:
           - { UIApplicationShortcutItemType: liked, UIApplicationShortcutItemTitle: Play Liked Songs, UIApplicationShortcutItemIconSymbolName: heart.fill }
