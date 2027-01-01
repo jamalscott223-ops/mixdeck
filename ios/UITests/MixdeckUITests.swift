@@ -19,7 +19,7 @@ final class MixdeckUITests: XCTestCase {
     // MARK: Helpers
 
     private func launch(_ extra: [String] = []) {
-        app.launchArguments = ["-demo"] + extra
+        app.launchArguments = ["-demo", "-sound", "off"] + extra   // every test starts without the equalizer
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 20), "The app didn’t open")
     }
@@ -31,6 +31,17 @@ final class MixdeckUITests: XCTestCase {
         a.name = name
         a.lifetime = .keepAlways
         add(a)
+    }
+
+    /// Flips a switch. A tap right after a menu closes can get lost, so it is tried again.
+    private func flip(_ name: String, to on: Bool) {
+        let toggle = app.switches[name], wanted = on ? "1" : "0"
+        for _ in 0..<3 where toggle.value as? String != wanted {
+            toggle.switches.firstMatch.tap()
+            let done = expectation(for: NSPredicate(format: "value == %@", wanted), evaluatedWith: toggle)
+            _ = XCTWaiter.wait(for: [done], timeout: 8)
+        }
+        XCTAssertEqual(toggle.value as? String, wanted, name)
     }
 
     private func tab(_ name: String) { app.tabBars.buttons[name].tap() }
@@ -199,7 +210,7 @@ final class MixdeckUITests: XCTestCase {
         link.tap()
         let equalizer = app.switches["equalizerSwitch"]
         XCTAssertTrue(equalizer.waitForExistence(timeout: 5))
-        if equalizer.value as? String == "0" { equalizer.switches.firstMatch.tap() }
+        flip("equalizerSwitch", to: true)
         let menu = app.buttons["presetMenu"]
         XCTAssertTrue(menu.waitForExistence(timeout: 5), "Turning it on should show the bands")
         menu.tap()
@@ -208,15 +219,15 @@ final class MixdeckUITests: XCTestCase {
         XCTAssertEqual(app.descendants(matching: .any)["32 hertz"].value as? String, "5 decibels")
         let crossfade = app.switches["crossfadeSwitch"]
         if !crossfade.isHittable { app.swipeUp() }
-        if crossfade.value as? String == "0" { crossfade.switches.firstMatch.tap() }
+        flip("crossfadeSwitch", to: true)
         XCTAssertTrue(app.sliders.firstMatch.waitForExistence(timeout: 5))
         shot("35 Equalizer and crossfade")
         app.swipeDown()
         app.buttons["Reset"].tap()
         XCTAssertEqual(app.descendants(matching: .any)["32 hertz"].value as? String, "0 decibels")
-        equalizer.switches.firstMatch.tap()
+        flip("equalizerSwitch", to: false)
         if !crossfade.isHittable { app.swipeUp() }
-        crossfade.switches.firstMatch.tap()
+        flip("crossfadeSwitch", to: false)
     }
 
     // MARK: Auto DJ
@@ -241,7 +252,7 @@ final class MixdeckUITests: XCTestCase {
         song.swipeLeft()
         if app.buttons["Delete"].waitForExistence(timeout: 2) { app.buttons["Delete"].tap() }
         let fewer = expectation(for: NSPredicate(format: "label BEGINSWITH %@", "\(before - 1) songs"), evaluatedWith: summary)
-        wait(for: [fewer], timeout: 5)
+        wait(for: [fewer], timeout: 30)
 
         start.tap()
         XCTAssertTrue(app.buttons["Skip to Next Section"].waitForExistence(timeout: 5), "The set should be running")

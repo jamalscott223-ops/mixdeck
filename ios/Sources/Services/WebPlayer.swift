@@ -295,7 +295,7 @@ final class WebPlayer: NSObject {
 
     private static let page = #"""
     <!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-    <style>html,body{margin:0;height:100%;background:#000;overflow:hidden}body>*{position:absolute;inset:0;width:100%;height:100%;border:0;display:block}</style></head>
+    <style>html,body{margin:0;height:100%;background:#000;overflow:hidden}iframe{position:absolute;inset:0;width:100%;height:100%;border:0;display:block}</style></head>
     <body><script>
     // p is the player being heard. With crossfade there is a second one, and they take turns.
     var mode = '%MODE%', players = [], opened = 0, active = 0, p, going = null, prepared = '';
