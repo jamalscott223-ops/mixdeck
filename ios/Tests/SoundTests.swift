@@ -108,4 +108,18 @@ final class SoundTests: XCTestCase {
         XCTAssertEqual(row.chosen?.id, id)
         XCTAssertEqual(row.state, .matched)
     }
+
+    func testOwnEqualizerSurvivesPresets() throws {
+        var sound = SoundSettings()
+        sound.isEqualizerOn = true
+        sound.set(0, to: 7)
+        sound.set(9, to: -3)
+        let own = sound.bands
+        sound.bands = SoundSettings.presets[1].bands
+        XCTAssertEqual(sound.custom, own)
+        let saved = try JSONDecoder().decode(SoundSettings.self, from: JSONEncoder().encode(sound))
+        XCTAssertEqual(saved, sound)
+        // Settings from before there was a custom equalizer.
+        XCTAssertNil(try JSONDecoder().decode(SoundSettings.self, from: Data(#"{"isEqualizerOn":true}"#.utf8)).custom)
+    }
 }

@@ -1,3 +1,4 @@
 - SoundCloud songs that YouTube doesn't have now play from SoundCloud, with no key and no sign-in. Paste a SoundCloud link to add them.
 - Auto DJ mixes them too: the YouTube song fades around the SoundCloud one. iPhones don't let apps change SoundCloud's own sound, so the equalizer, beat matching and fades don't reach it. When YouTube has the same song, that version plays, and everything works.
 - SoundCloud's paid songs only give a preview without an account, so those always come from YouTube.
+- Your own equalizer is kept as “Custom”, so trying a preset doesn't lose it. One setting covers every song. It turns off for SoundCloud songs and comes back on the next YouTube song.

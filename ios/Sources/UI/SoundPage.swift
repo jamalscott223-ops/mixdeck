@@ -24,7 +24,7 @@ struct SoundPage: View {
                 Toggle("Equalizer", isOn: bind(\.isEqualizerOn)).accessibilityIdentifier("equalizerSwitch")
                 if sound.isEqualizerOn { equalizer(sound) }
             } footer: {
-                if sound.isEqualizerOn { Text("Up makes that part of the sound stronger, from deep bass on the left to treble on the right.") }
+                if sound.isEqualizerOn { Text("Set it once and it’s used for every YouTube song. SoundCloud songs play without it, and it comes back by itself on the next YouTube song.\n\nUp makes that part of the sound stronger, from deep bass on the left to treble on the right.") }
             }
             Section {
                 Toggle("Crossfade", isOn: Binding(get: { sound.crossfade > 0 }, set: { on in change { $0.crossfade = on ? 6 : 0 } }))
@@ -58,6 +58,7 @@ struct SoundPage: View {
     }
 
     private var status: String {
+        if app.currentSong?.isOnSoundCloud == true { return "Off for SoundCloud" }
         switch player.soundState {
         case .on: "Working"
         case .unavailable: "Plays as usual"
@@ -74,6 +75,7 @@ struct SoundPage: View {
 
     @ViewBuilder private func equalizer(_ sound: SoundSettings) -> some View {
         Menu {
+            if let custom = sound.custom { Button("Custom") { change { $0.bands = custom } } }
             ForEach(SoundSettings.presets) { preset in Button(preset.name) { change { $0.bands = preset.bands } } }
             if !sound.saved.isEmpty {
                 Section("Yours") { ForEach(sound.saved) { preset in Button(preset.name) { change { $0.bands = preset.bands } } } }
@@ -91,7 +93,7 @@ struct SoundPage: View {
         .accessibilityIdentifier("presetMenu")
         HStack(spacing: 0) {
             ForEach(SoundSettings.frequencies.indices, id: \.self) { i in
-                BandSlider(hertz: SoundSettings.frequencies[i], gain: Binding(get: { player.sound.bands[i] }, set: { new in change { $0.bands[i] = new } }))
+                BandSlider(hertz: SoundSettings.frequencies[i], gain: Binding(get: { player.sound.bands[i] }, set: { new in change { $0.set(i, to: new) } }))
             }
         }
         .frame(height: 210)

@@ -11,6 +11,8 @@ struct SoundSettings: Codable, Equatable {
     var isEqualizerOn = false
     /// Decibels for each of `frequencies`, -12 to 12.
     var bands = Self.flat
+    /// The sliders as the user last set them by hand, so trying a preset doesn't lose them.
+    var custom: [Double]?
     /// Seconds two songs overlap. 0 is off.
     var crossfade = 0
     var saved: [Preset] = []
@@ -40,6 +42,7 @@ struct SoundSettings: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         isEqualizerOn = (try? c.decode(Bool.self, forKey: .isEqualizerOn)) ?? false
         bands = Self.tidy((try? c.decode([Double].self, forKey: .bands)) ?? Self.flat)
+        custom = (try? c.decode([Double].self, forKey: .custom)).map(Self.tidy)
         crossfade = min(Self.longest, max(0, (try? c.decode(Int.self, forKey: .crossfade)) ?? 0))
         saved = ((try? c.decode([Preset].self, forKey: .saved)) ?? []).map { Preset(name: $0.name, bands: Self.tidy($0.bands)) }
     }
@@ -55,6 +58,13 @@ struct SoundSettings: Codable, Equatable {
     /// Turned down by as much as the loudest band is turned up, so loud songs don't crackle.
     var headroom: Double { -max(0, active.max() ?? 0) }
     var presetName: String { (Self.presets + saved).first { $0.bands == bands }?.name ?? "Custom" }
+
+    /// Moves one slider. The result is the user's own equalizer.
+    mutating func set(_ band: Int, to gain: Double) {
+        guard bands.indices.contains(band) else { return }
+        bands[band] = gain
+        custom = bands
+    }
 
     mutating func save(as name: String) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
