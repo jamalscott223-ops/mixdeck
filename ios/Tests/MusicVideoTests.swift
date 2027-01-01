@@ -56,14 +56,14 @@ final class MusicVideoTests: XCTestCase {
         var odd = song
         odd.title = "\"Quotes\" \\ </script>\n’"
         odd.art = URL(string: "https://e-cdns-images.dzcdn.net/images/cover/x/250x250-000000-80-0-0.jpg")
-        let card = SongCard(odd)
+        let card = PlayingCard(odd)
         XCTAssertEqual(card.art, ["https://e-cdns-images.dzcdn.net/images/cover/x/1000x1000-000000-80-0-0.jpg", "https://e-cdns-images.dzcdn.net/images/cover/x/250x250-000000-80-0-0.jpg"])
         let json = try XCTUnwrap(card.json)
         XCTAssertFalse(json.contains("</script>"))
         XCTAssertFalse(json.contains("\n"))
         let back = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
         XCTAssertEqual(back["title"] as? String, odd.title)
-        XCTAssertEqual(SongCard(Song(id: "x", title: "T", artist: "A", video: "soundcloud-1")).art, [], "No cover is fine")
+        XCTAssertEqual(PlayingCard(Song(id: "x", title: "T", artist: "A", video: "soundcloud-1")).art, [], "No cover is fine")
     }
 
     func testFrameScriptsKnowTheApp() throws {

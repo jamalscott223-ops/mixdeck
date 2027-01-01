@@ -1,7 +1,7 @@
 import Foundation
 
 /// What the lock screen, Control Center, an Apple Watch and a car show for a song.
-struct SongCard: Encodable, Equatable {
+struct PlayingCard: Encodable, Equatable {
     var title: String
     var artist: String
     /// The same cover, largest first.
