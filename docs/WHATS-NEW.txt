@@ -1,4 +1,7 @@
-- SoundCloud songs that YouTube doesn't have now play from SoundCloud, with no key and no sign-in. Paste a SoundCloud link to add them.
-- Auto DJ mixes them too: the YouTube song fades around the SoundCloud one. iPhones don't let apps change SoundCloud's own sound, so the equalizer, beat matching and fades don't reach it. When YouTube has the same song, that version plays, and everything works.
-- SoundCloud's paid songs only give a preview without an account, so those always come from YouTube.
-- Your own equalizer is kept as “Custom”, so trying a preset doesn't lose it. One setting covers every song. It turns off for SoundCloud songs and comes back on the next YouTube song.
+- Equalizer: ten bands, 12 presets, and your own, kept as “Custom”. Set it once for every song. It turns off for SoundCloud songs and comes back on the next YouTube song.
+- Crossfade: the end of one song plays over the start of the next, 1 to 12 seconds.
+- Auto DJ now mixes any two songs, and lines up the beats when the songs are close enough. If they aren't, it still makes a smooth change.
+- Your own mix for two songs: on the player, tap Mix Into Next Song, pick the style and length, then tap Hear It. It is saved for those two songs.
+- Comments: write one on a song and it pops up at that moment. They stay on your iPhone.
+- SoundCloud: songs that YouTube doesn't have play from SoundCloud, with no key and no sign-in. Auto DJ fades the YouTube song around them, but iPhones don't let apps change SoundCloud's own sound.
+- While the equalizer, crossfade, Auto DJ or a saved mix is on, songs play in YouTube's standard quality.
