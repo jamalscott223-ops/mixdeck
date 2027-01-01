@@ -28,7 +28,7 @@ jobs:
     # Intel, because jobs for the Apple silicon runners (macos-26) were timing out in the queue.
     # Both images carry the same Xcode. The app itself is still built for arm64 iPhones.
     runs-on: macos-26-intel
-    timeout-minutes: 90
+    timeout-minutes: 150
     env:
       # Must be installed on the macos-26-intel image:
       # https://github.com/actions/runner-images/blob/main/images/macos/macos-26-Readme.md
@@ -152,7 +152,7 @@ jobs:
           ls -la ../probe
           python3 ../probe/server.py & sleep 2
           curl -s -o /dev/null -w '::notice::PROBE clip %{http_code} %{size_download}\n' http://localhost:8099/a.mp4
-          for t in testTrials; do
+          for t in testSoundCloud; do
             perl -e 'alarm 900; exec @ARGV' xcodebuild test-without-building -project Mixdeck.xcodeproj -scheme Mixdeck -only-testing:MixdeckTests/ProbeTests/$t \
               -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$RUNNER_TEMP/test-build" -parallel-testing-enabled NO >> probe.log 2>&1 || true
             xcrun simctl terminate "$UDID" com.jamalscott.mixdeck 2>/dev/null || true
@@ -161,7 +161,7 @@ jobs:
           python3 - <<'PY'
           import re,os
           t=open(os.environ["RUNNER_TEMP"]+"/probe.log",errors="replace").read()
-          out=[l[l.index("PROBE "):][:700] for l in t.splitlines() if "PROBE " in l]+[l[:300] for l in t.splitlines() if "error:" in l or "Test Case" in l][:6]
-          for i in range(0,len(out),8): print("::notice::"+"%0A".join(x.replace("%","%25") for x in out[i:i+8]))
+          out=[l[l.index("PROBE "):][:1100] for l in t.splitlines() if "PROBE " in l]+[l[:300] for l in t.splitlines() if "error:" in l or "Test Case" in l][:6]
+          for i in range(0,len(out),3): print("::notice::"+"%0A".join(x.replace("%","%25") for x in out[i:i+3]))
           PY
           tail -30 probe.log

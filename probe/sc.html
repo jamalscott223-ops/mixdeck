@@ -1,0 +1,14 @@
+<meta name=viewport content="width=device-width"><body><script src="https://w.soundcloud.com/player/api.js"></script><script>
+var nap = s => new Promise(r => setTimeout(r, s * 1000)), W = {}, F = {}, n = 0, wait = {}, said = {};
+onmessage = e => { var s = e.data && e.data.scSaid; if (s && wait[s.id]) { wait[s.id](s); delete wait[s.id]; } };
+function open_(name, url) {
+  if (F[name]) F[name].remove();
+  var f = F[name] = document.createElement('iframe');
+  f.allow = 'autoplay; encrypted-media; microphone'; f.height = 120;
+  f.src = 'https://w.soundcloud.com/player/?url=' + encodeURIComponent(url) + '&auto_play=false&single_active=false';
+  document.body.appendChild(f); said[name] = [];
+  var w = W[name] = SC.Widget(f);
+  return new Promise(r => { setTimeout(() => r('not ready'), 20000); w.bind('ready', () => { ['play', 'pause', 'finish', 'error'].forEach(x => w.bind(x, () => said[name].push(x))); r('ready'); }); });
+}
+function ask(name, order) { return new Promise(r => { var id = ++n; wait[id] = r; setTimeout(() => r('TIMEOUT'), 6000); F[name].contentWindow.postMessage({scProbe: Object.assign({id: id}, order || {})}, '*'); }).then(r => (r && (r.said = said[name].splice(0)), r)); }
+</script>
