@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-${{ github.ref }}
+  group: probe-${{ github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
@@ -146,8 +146,12 @@ jobs:
         env:
           UDID: ${{ steps.simulator.outputs.udid }}
         run: |
+          python3 -m venv "$RUNNER_TEMP/v" && "$RUNNER_TEMP/v/bin/pip" -q install imageio-ffmpeg
+          FF=$("$RUNNER_TEMP/v/bin/python" -c "import imageio_ffmpeg as i;print(i.get_ffmpeg_exe())")
+          for p in a:440 b:880; do "$FF" -v error -y -f lavfi -i "color=c=black:s=320x180:r=10:d=90" -f lavfi -i "sine=frequency=${p#*:}:duration=90:sample_rate=44100" -c:v libx264 -profile:v baseline -pix_fmt yuv420p -b:v 20k -c:a aac -b:a 96k -movflags +faststart "../probe/${p%:*}.mp4" < /dev/null; done
+          ls -la ../probe
           python3 ../probe/server.py & sleep 2
-          curl -sI http://localhost:8099/a.mp4 -X GET | head -5
+          curl -s -o /dev/null -w '::notice::PROBE clip %{http_code} %{size_download}\n' http://localhost:8099/a.mp4
           perl -e 'alarm 600; exec @ARGV' xcodebuild test-without-building -project Mixdeck.xcodeproj -scheme Mixdeck -only-testing:MixdeckTests/ProbeTests \
             -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$RUNNER_TEMP/test-build" -parallel-testing-enabled NO > probe.log 2>&1 || true
           grep PROBE probe.log | while IFS= read -r l; do echo "::notice::$l"; done
