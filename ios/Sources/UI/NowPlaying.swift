@@ -258,9 +258,9 @@ private struct PlayerPage: View {
             .buttonStyle(PressStyle())
             .accessibilityLabel("Up next: \(next.title), \(next.artist)")
             .accessibilityHint("Shows the queue")
-            MixCard(from: song, to: next)
+            PairMixCard(from: song, to: next)
         }
-        if let pair = app.mixedPair { MixCard(from: pair.from, to: pair.to, isDone: true) }
+        if let pair = app.mixedPair { PairMixCard(from: pair.from, to: pair.to, isDone: true) }
     }
 
     private var shortcuts: some View {
