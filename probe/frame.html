@@ -5,4 +5,8 @@ function lev(f){var d=new Float32Array(an.frequencyBinCount);an.getFloatFrequenc
 function st(){return {t:+v.currentTime.toFixed(1),paused:v.paused,muted:v.muted,ctx:ctx&&ctx.state,l440:an&&lev(440),l880:an&&lev(880)}}
 function watch(){setInterval(()=>log.push([document.hidden?1:0,v.currentTime.toFixed(1),ctx.state,lev(440)].join(' ')),1000)}
 onmessage=async e=>{if(!e.data.js)return;var r;try{r=await eval('(async()=>{'+e.data.js+'})()')}catch(x){r='ERR '+x}parent.postMessage({id:e.data.id,r:r===undefined?null:r},'*')}
+
+// One letter for each tenth of a second: # sound, . silence, p paused, x context not running
+var tape='';setInterval(()=>{if(!an)return;var d=new Float32Array(an.fftSize);an.getFloatTimeDomainData(d);tape+=ctx.state!=='running'?'x':v.paused?'p':d.some(x=>x!==0)?'#':'.'},100);
+function cut_(){var t=tape;tape='';return t}
 </script>

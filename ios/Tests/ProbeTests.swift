@@ -55,6 +55,15 @@ final class ProbeTests: XCTestCase {
         await ask(web, "\(name) 45 s later", "return [await run('A','return \(st)'),await run('B','return \(st)')]")
         awake.stop()
     }
-    func testPlain() async throws { try await away("plain", wire: "", overlap: false) }
-    func testSound() async throws { try await away("sound", wire: "wire();", overlap: true) }
+    func testTrials() async throws {
+        KeepAwake.prepare()
+        let web = try await view()
+        for i in 1...4 { await ask(web, "trial \(i)", "return await trial(\(i))", wait: 60) }
+        let awake = KeepAwake(); awake.start()
+        UIApplication.shared.perform(Selector(("suspend")))
+        for _ in 0..<60 where UIApplication.shared.applicationState != .background { try await Task.sleep(for: .seconds(0.5)) }
+        try await Task.sleep(for: .seconds(6))
+        for i in 1...4 { await ask(web, "away trial \(i)", "return await trial(\(i))", wait: 60) }
+        awake.stop()
+    }
 }

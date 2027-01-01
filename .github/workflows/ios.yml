@@ -152,8 +152,8 @@ jobs:
           ls -la ../probe
           python3 ../probe/server.py & sleep 2
           curl -s -o /dev/null -w '::notice::PROBE clip %{http_code} %{size_download}\n' http://localhost:8099/a.mp4
-          for t in testPlain testSound; do
-            perl -e 'alarm 420; exec @ARGV' xcodebuild test-without-building -project Mixdeck.xcodeproj -scheme Mixdeck -only-testing:MixdeckTests/ProbeTests/$t \
+          for t in testTrials; do
+            perl -e 'alarm 900; exec @ARGV' xcodebuild test-without-building -project Mixdeck.xcodeproj -scheme Mixdeck -only-testing:MixdeckTests/ProbeTests/$t \
               -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$RUNNER_TEMP/test-build" -parallel-testing-enabled NO >> probe.log 2>&1 || true
             xcrun simctl terminate "$UDID" com.jamalscott.mixdeck 2>/dev/null || true
           done
@@ -161,7 +161,7 @@ jobs:
           python3 - <<'PY'
           import re,os
           t=open(os.environ["RUNNER_TEMP"]+"/probe.log",errors="replace").read()
-          out=[l[l.index("PROBE "):][:420] for l in t.splitlines() if "PROBE " in l]+[l[:300] for l in t.splitlines() if "error:" in l or "Test Case" in l][:6]
+          out=[l[l.index("PROBE "):][:700] for l in t.splitlines() if "PROBE " in l]+[l[:300] for l in t.splitlines() if "error:" in l or "Test Case" in l][:6]
           for i in range(0,len(out),8): print("::notice::"+"%0A".join(x.replace("%","%25") for x in out[i:i+8]))
           PY
           tail -30 probe.log

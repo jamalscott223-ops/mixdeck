@@ -1,5 +1,20 @@
 <meta name=viewport content="width=device-width"><body><iframe id=A src="http://127.0.0.1:8099/frame.html" allow="autoplay; microphone"></iframe><iframe id=B src="http://127.0.0.1:8099/frame.html" allow="autoplay"></iframe><script>
+// Like the app: the frame is made by script and gets its permission right after it is in the page.
+function fresh(id,src){var o=document.getElementById(id);if(o)o.remove();var f=document.createElement('iframe');f.id=id;f.allow='autoplay';f.src='http://127.0.0.1:8099/frame.html';document.body.appendChild(f);f.allow=f.allow+'; autoplay; microphone';return new Promise(r=>f.onload=()=>setTimeout(r,500))}
+async function trial(kind){
+  await fresh('A');await fresh('B');navigator.audioSession.type='playback';
+  var types=[await run('A','navigator.audioSession.type="playback";return navigator.audioSession.type'),await run('B','navigator.audioSession.type="playback";return navigator.audioSession.type')];
+  await run('A',"v.src='http://localhost:8099/a.mp4';wire();await v.play()");await nap(3);
+  await run('A','cut_()');
+  var b="v.src='http://localhost:8099/b.mp4';wire();";
+  if(kind==1){await run('B',b+'v.muted=true;await v.play()');await run('B','v.muted=false')}
+  if(kind==2){await run('B',b+'v.muted=true;await v.play()');await run('A','v.muted=true');await run('B','v.muted=false')}
+  if(kind==3){await run('B',b+'await v.play()');await nap(.3);await run('A','if(v.paused)v.play()')}
+  if(kind==4){await run('A','v.muted=true');await run('B',b+'await v.play()')}
+  await nap(6);var one=[await run('A','return cut_()'),await run('B','return cut_()')];
+  await run('A','v.pause()');await nap(2);
+  return [types,one,await run('B','return cut_()'),document.hidden]}
 var n=0,w={};onmessage=e=>{if(w[e.data.id])w[e.data.id](e.data.r)};
-function run(f,js){return new Promise(r=>{var i=++n;w[i]=r;setTimeout(()=>r('TIMEOUT'),20000);document.getElementById(f).contentWindow.postMessage({id:i,js:js},'*')})}
+function run(f,js){return new Promise(r=>{var i=++n;w[i]=r;setTimeout(()=>r('TIMEOUT'),12000);document.getElementById(f).contentWindow.postMessage({id:i,js:js},'*')})}
 var nap=s=>new Promise(r=>setTimeout(r,s*1000));
 </script>
