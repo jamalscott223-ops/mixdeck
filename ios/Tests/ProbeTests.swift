@@ -12,7 +12,11 @@ final class ProbeTests: XCTestCase {
         let web = WKWebView(frame: CGRect(x: 0, y: 100, width: 356, height: 300), configuration: config)
         UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first?.addSubview(web)
         web.load(URLRequest(url: URL(string: "http://localhost:8099/main.html")!))
-        try await Task.sleep(for: .seconds(4))
+        for _ in 0..<40 {
+            try await Task.sleep(for: .seconds(1.5))
+            let ok = try? await web.callAsyncJavaScript("if (typeof run !== 'function') return 'no'; return String(await Promise.race([run('A','return typeof st').then(a => run('B','return typeof st').then(b => a + b)), nap(4)]))", contentWorld: .page) as? String
+            if ok == "functionfunction" { break }
+        }
         return web
     }
     private func js(_ web: WKWebView, _ name: String, _ text: String) async {
@@ -38,7 +42,6 @@ final class ProbeTests: XCTestCase {
         await js(one, "first view then", "return await run('A','return st()')")
         await js(two, "stop second", "await run('A','v.pause()');return 1")
         await js(one, "A for background", "await run('A',`v.src='http://localhost:8099/a.mp4';await v.play();watch()`);await nap(2);return await run('A','return st()')")
-        KeepAwake().start()
         let awake = KeepAwake(); awake.start()
         UIApplication.shared.perform(Selector(("suspend")))
         try? await Task.sleep(for: .seconds(14))
