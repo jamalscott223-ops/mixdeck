@@ -6,6 +6,7 @@ struct SettingsView: View {
         Form {
             AppearanceSettings()
             Section { NavigationLink("Equalizer and Crossfade", value: AppModel.Route.sound) } header: { Text("Sound") }
+            VideoSettings()
             AccountSettings()
             BackupSettings()
             TasteSettings()
@@ -52,6 +53,24 @@ private struct AppearanceSettings: View {
             .pickerStyle(.segmented)
         } header: { Text("Appearance") } footer: {
             Text("Mixdeck starts out dark. Automatic follows your iPhone’s light or dark setting.")
+        }
+    }
+}
+
+// MARK: - Music videos
+
+private struct VideoSettings: View {
+    @Environment(AppModel.self) private var app
+    var body: some View {
+        @Bindable var app = app
+        Section {
+            Picker("Show Music Videos", selection: $app.videoChoice) {
+                ForEach(MusicVideo.Choice.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            Toggle("Moving Covers", isOn: $app.movingCovers)
+        } header: { Text("Music Videos") } footer: {
+            Text("Automatic shows the video when a song has one. Moving covers drift slowly while a song plays.")
         }
     }
 }

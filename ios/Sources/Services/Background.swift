@@ -47,6 +47,8 @@ final class KeepAwake {
 final class LockScreen {
     private var artwork: (url: URL, image: MPMediaItemArtwork)?
     private var loading: Task<Void, Never>?
+    /// The cover that is being loaded.
+    private var wanted: URL?
 
     func connect(play: @escaping @MainActor () -> Void, pause: @escaping @MainActor () -> Void, toggle: @escaping @MainActor () -> Void, next: @escaping @MainActor () -> Void,
                  back: @escaping @MainActor () -> Void, seek: @escaping @MainActor (Double) -> Void) {
@@ -79,17 +81,28 @@ final class LockScreen {
             MPNowPlayingInfoPropertyElapsedPlaybackTime: position, MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? rate : 0.0,
         ]
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
-        if let artwork, artwork.url == song.thumbnail { info[MPMediaItemPropertyArtwork] = artwork.image } else { load(song.thumbnail) }
+        if let artwork, artwork.url == song.thumbnail { info[MPMediaItemPropertyArtwork] = artwork.image } else { load(song) }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
-    private func load(_ url: URL?) {
+    /// The large cover, because a car or the lock screen shows it big. Not every video has one, so the small one stands by.
+    private func load(_ song: Song) {
+        guard let small = song.thumbnail else { loading?.cancel(); wanted = nil; return }
+        guard wanted != small else { return }   // already on its way
         loading?.cancel()
-        guard let url else { return }
+        wanted = small
+        let sources = [song.largeThumbnail, small].compactMap { $0 }
         loading = Task { [weak self] in
-            guard let (data, _) = try? await URLSession.shared.data(from: url), let image = UIImage(data: data), !Task.isCancelled, let self else { return }
+            var found: UIImage?
+            for source in sources where found == nil {
+                // A missing cover comes with a grey picture of its own.
+                if let (data, response) = try? await URLSession.shared.data(from: source), (response as? HTTPURLResponse)?.statusCode == 200 { found = UIImage(data: data) }
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.wanted = nil
+            guard let image = found else { return }
             let art = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-            self.artwork = (url: url, image: art)
+            self.artwork = (url: small, image: art)
             var info = MPNowPlayingInfoCenter.default().nowPlayingInfo
             info?[MPMediaItemPropertyArtwork] = art
             MPNowPlayingInfoCenter.default().nowPlayingInfo = info

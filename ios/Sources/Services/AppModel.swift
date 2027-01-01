@@ -61,8 +61,18 @@ final class AppModel {
     private(set) var isBuildingRadio = false
     /// The song whose video is being looked for right now.
     private(set) var finding: String?
-    /// Whether Now Playing shows the video or the cover.
-    var showsVideo = UserDefaults.standard.bool(forKey: "showsVideo") { didSet { UserDefaults.standard.set(showsVideo, forKey: "showsVideo") } }
+    /// When Now Playing shows the video by itself.
+    var videoChoice: MusicVideo.Choice = (MusicVideo.Choice(rawValue: UserDefaults.standard.string(forKey: "musicVideos") ?? "") ?? .automatic) {
+        didSet { UserDefaults.standard.set(videoChoice.rawValue, forKey: "musicVideos"); ownChoice = nil }
+    }
+    /// What the user tapped in Now Playing, which counts for that song only.
+    private var ownChoice: (item: UUID, shows: Bool)?
+    /// The song whose music video is being looked for.
+    private(set) var findingVideo: String?
+    /// The large cover drifts slowly while its song plays.
+    var movingCovers = UserDefaults.standard.object(forKey: "movingCovers") == nil || UserDefaults.standard.bool(forKey: "movingCovers") {
+        didSet { UserDefaults.standard.set(movingCovers, forKey: "movingCovers") }
+    }
     /// Auto DJ on any song: it adds songs that fit whatever is playing. Off until the user turns it on, because only they change the queue.
     var isMixing = UserDefaults.standard.bool(forKey: "isMixing") {
         didSet {
@@ -83,6 +93,7 @@ final class AppModel {
     /// The song whose video is in the player.
     @ObservationIgnored private var loaded: String?
     @ObservationIgnored private var findTask: Task<Void, Never>?
+    @ObservationIgnored private var videoTask: Task<Void, Never>?
     @ObservationIgnored private var lookups: [String: Task<String?, Error>] = [:]
     /// Other videos that fit a song, tried when YouTube refuses the first.
     @ObservationIgnored private var spares: [String: [String]] = [:]
@@ -295,6 +306,8 @@ final class AppModel {
     /// `mixed` is true when Auto DJ goes from one song into the next.
     private func startCurrent(mixed: Bool = false, with plan: SongMix? = nil, at start: Double? = nil) {
         stopFinding()
+        videoTask?.cancel()
+        findingVideo = nil
         guard let song = currentSong else { return player.stop() }
         counted = false
         heard = 0
@@ -376,6 +389,59 @@ final class AppModel {
         }
     }
 
+    // MARK: Music videos
+
+    /// Whether Now Playing shows the video or the cover.
+    var showsVideo: Bool {
+        guard let item = queue.current else { return false }
+        if let own = ownChoice, own.item == item.id { return own.shows }
+        switch videoChoice {
+        case .automatic: return player.picture == .video
+        case .always: return true
+        case .off: return false
+        }
+    }
+    func toggleVideo() {
+        guard let item = queue.current, let song = currentSong, findingVideo == nil else { return }
+        // This upload is only a picture, so there is nothing to watch in it.
+        if !showsVideo, player.picture == .picture { return findMusicVideo(for: song) }
+        ownChoice = (item: item.id, shows: !showsVideo)
+    }
+    /// Only ever after a tap, because the music video can sound different.
+    private func findMusicVideo(for song: Song) {
+        findingVideo = song.id
+        videoTask = Task { [weak self] in
+            guard let youtube = self?.importer.youtube else { return }
+            do {
+                let found = try await youtube.search(MusicVideo.query(for: song), limit: 10)
+                guard let self, !Task.isCancelled, self.findingVideo == song.id else { return }
+                self.findingVideo = nil
+                guard let item = self.queue.current, let now = self.currentSong, now.id == song.id else { return }
+                let avoided = self.refusedVideos.union([now.videoID].compactMap { $0 })
+                guard let video = MusicVideo.pick(for: now, from: found, not: avoided) else { return self.say("No music video found") }
+                self.ownChoice = (item: item.id, shows: true)
+                self.change(now, to: video)
+            } catch {
+                guard let self, !Task.isCancelled, self.findingVideo == song.id else { return }
+                self.findingVideo = nil
+                self.say(error.localizedDescription)
+            }
+        }
+    }
+    /// Plays another upload of the song that is on, from the same place when both are equally long.
+    private func change(_ song: Song, to video: VideoCandidate) {
+        let place = player.status != .ended && MusicVideo.isSameLength(video.duration, player.duration) ? player.position : 0
+        let earlier = [song.videoID].compactMap { $0 }
+        // If YouTube refuses it, the song goes back to what it played before.
+        spares[song.id] = earlier + (spares[song.id] ?? []).filter { $0 != video.id && !earlier.contains($0) }
+        library.edit(song.id) { $0.video = video.id; $0.duration = nil }
+        loaded = song.id
+        retried = nil
+        lastPosition = place
+        player.load(video.id, at: place, autoplay: player.isPlaying)
+        updateLockScreen()
+    }
+
     // MARK: Lock screen and background
 
     private func connectLockScreen() {
@@ -411,6 +477,7 @@ final class AppModel {
         if player.isPlaying || finding != nil, !awake.isOn, UIApplication.shared.applicationState == .background { enterBackground() }
     }
     private func updateLockScreen() {
+        player.card = currentSong.map { SongCard($0) }
         lockScreen.show(currentSong, position: player.position, duration: player.duration, isPlaying: player.isPlaying || finding != nil, rate: player.rate)
     }
 
@@ -478,7 +545,15 @@ final class AppModel {
         }
         if let spare = spares[song.id]?.first {
             spares[song.id]?.removeFirst()
+            refusedVideos.insert(id)
+            ownChoice = nil
             library.edit(song.id) { $0.video = spare }
+            return startCurrent()
+        }
+        // A music video the user switched to on an earlier day. The song's own upload may still play.
+        if !song.isFromElsewhere, let video = song.video, video != song.id {
+            refusedVideos.insert(id)
+            library.edit(song.id) { $0.video = nil; $0.duration = nil }
             return startCurrent()
         }
         refusedItems.append(item)
