@@ -3,7 +3,7 @@ import SwiftUI
 // MARK: - The mix between two songs
 
 /// Opens the mix for two songs: the coming one, or the one just heard.
-struct MixCard: View {
+struct PairMixCard: View {
     let from: Song
     let to: Song
     var isDone = false
