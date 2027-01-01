@@ -7,8 +7,7 @@ name: Build iOS app
 
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
+    branches: [freeze-hunt]
   pull_request:
   workflow_dispatch:
 
@@ -54,9 +53,6 @@ jobs:
           sudo xcode-select --switch "$app/Contents/Developer"
           xcodebuild -version
 
-      - name: Check that the code compiles
-        run: bash scripts/typecheck.sh
-
       - name: Install XcodeGen
         env:
           # The official release, checked against its published SHA-256. Homebrew takes 10 minutes on Intel.
@@ -75,82 +71,6 @@ jobs:
       - name: Generate the Xcode project
         working-directory: ios
         run: xcodegen generate
-
-      - name: Read the app version
-        id: version
-        working-directory: ios
-        env:
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          xcodebuild -project Mixdeck.xcodeproj -scheme Mixdeck -configuration Release \
-            -sdk iphoneos -showBuildSettings -json > "$RUNNER_TEMP/settings.json"
-          version=$(python3 - "$RUNNER_TEMP/settings.json" <<'PY'
-          import json, sys
-          targets = json.load(open(sys.argv[1]))
-          print(next((t["buildSettings"].get("MARKETING_VERSION", "")
-                      for t in targets if t["target"] == "Mixdeck"), ""))
-          PY
-          )
-          if [ -z "$version" ]; then
-            echo "::error::MARKETING_VERSION is not set for the Mixdeck target in ios/project.yml"
-            exit 1
-          fi
-          if [ "$REF_TYPE" = "tag" ] && [ "$REF_NAME" != "v$version" ]; then
-            echo "::error::Tag $REF_NAME does not match MARKETING_VERSION $version (expected v$version)"
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      # Before any simulator starts: with one running, the machine ran out of memory here and the job was lost.
-      - name: Build for iPhone without signing
-        working-directory: ios
-        run: |
-          mkdir -p "$RUNNER_TEMP/results" "$RUNNER_TEMP/screenshots"
-          xcodebuild build -project Mixdeck.xcodeproj -scheme Mixdeck -configuration Release \
-            -sdk iphoneos -destination "generic/platform=iOS" \
-            -derivedDataPath "$RUNNER_TEMP/release-build" \
-            CODE_SIGNING_ALLOWED=NO \
-            | tee "$RUNNER_TEMP/results/release-build.log" | xcbeautify --renderer github-actions
-
-      - name: Sign ad hoc and package both IPAs
-        run: |
-          built="$RUNNER_TEMP/release-build/Build/Products/Release-iphoneos/Mixdeck.app"
-          mkdir -p "$RUNNER_TEMP/ipa" "$RUNNER_TEMP/full/Payload" "$RUNNER_TEMP/noshare/Payload"
-
-          # Full app. The extension is signed first because the app's signature covers it.
-          app="$RUNNER_TEMP/full/Payload/Mixdeck.app"
-          ditto "$built" "$app"
-          codesign --force --sign - --entitlements ios/MixdeckShare.entitlements \
-            "$app/PlugIns/MixdeckShare.appex"
-          codesign --force --sign - --entitlements ios/Mixdeck.entitlements "$app"
-          codesign --verify --deep --strict --verbose=2 "$app"
-          (cd "$RUNNER_TEMP/full" && zip -qry "$RUNNER_TEMP/ipa/Mixdeck.ipa" Payload)
-
-          # Fallback without the share extension or the App Group.
-          app="$RUNNER_TEMP/noshare/Payload/Mixdeck.app"
-          ditto "$built" "$app"
-          rm -rf "$app/PlugIns"
-          codesign --force --sign - "$app"
-          codesign --verify --deep --strict --verbose=2 "$app"
-          (cd "$RUNNER_TEMP/noshare" && zip -qry "$RUNNER_TEMP/ipa/Mixdeck-NoShare.ipa" Payload)
-
-      - name: Check both IPAs
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          {
-            python3 scripts/verify_ipa.py "$RUNNER_TEMP/ipa/Mixdeck.ipa" --version "$VERSION"
-            echo
-            python3 scripts/verify_ipa.py "$RUNNER_TEMP/ipa/Mixdeck-NoShare.ipa" --no-share --version "$VERSION"
-          } | tee "$RUNNER_TEMP/summary.txt"
-          { echo '```'; cat "$RUNNER_TEMP/summary.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: Mixdeck-ipa
-          path: ${{ runner.temp }}/ipa
-          if-no-files-found: error
 
       - name: Choose an iPhone simulator
         id: simulator
@@ -196,49 +116,30 @@ jobs:
           UDID: ${{ steps.simulator.outputs.udid }}
         run: xcrun simctl bootstatus "$UDID" -b
 
-      - name: Run unit tests
+      - name: Hunt the freeze
         working-directory: ios
         env:
           UDID: ${{ steps.simulator.outputs.udid }}
         run: |
-          xcodebuild test-without-building -project Mixdeck.xcodeproj -scheme Mixdeck \
-            -only-testing:MixdeckTests \
-            -destination "platform=iOS Simulator,id=$UDID" \
-            -derivedDataPath "$RUNNER_TEMP/test-build" \
-            -resultBundlePath "$RUNNER_TEMP/results/UnitTests.xcresult" \
-            -parallel-testing-enabled NO \
-            | tee "$RUNNER_TEMP/results/unit-tests.log" | xcbeautify --renderer github-actions
-
-      - name: Open the app and take a screenshot
-        env:
-          UDID: ${{ steps.simulator.outputs.udid }}
-        run: |
-          xcrun simctl install "$UDID" \
-            "$RUNNER_TEMP/test-build/Build/Products/Debug-iphonesimulator/Mixdeck.app"
-          xcrun simctl launch "$UDID" app.mixdeck.player
-          sleep 10
-          xcrun simctl io "$UDID" screenshot "$RUNNER_TEMP/screenshots/launch.png"
-          if ! xcrun simctl spawn "$UDID" launchctl list | grep app.mixdeck.player; then
-            echo "::warning::Mixdeck was not running 10 seconds after launch. Check launch.png."
-          fi
-
-      # Last, so a network hiccup here cannot hide the results above. A failure still fails
-      # the job and blocks the release.
-      - name: Run UI tests
-        if: ${{ !cancelled() && steps.test-build.outcome == 'success' }}
-        timeout-minutes: 60   # usually 25. Without this, one hung test used up the whole job.
-        working-directory: ios
-        env:
-          UDID: ${{ steps.simulator.outputs.udid }}
-        run: |
-          xcodebuild test-without-building -project Mixdeck.xcodeproj -scheme Mixdeck \
-            -only-testing:MixdeckUITests \
-            -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 900 \
-            -destination "platform=iOS Simulator,id=$UDID" \
-            -derivedDataPath "$RUNNER_TEMP/test-build" \
-            -resultBundlePath "$RUNNER_TEMP/results/UITests.xcresult" \
-            -parallel-testing-enabled NO \
-            | tee "$RUNNER_TEMP/results/ui-tests.log" | xcbeautify --renderer github-actions
+          R="$RUNNER_TEMP/results"
+          ( while sleep 30; do
+              pid=$(pgrep -x Mixdeck | head -1); [ -n "$pid" ] || continue
+              t=$(date +%H%M%S); echo "$t $(ps -o %cpu=,rss= -p "$pid") load $(sysctl -n vm.loadavg)" >> "$R/cpu.txt"
+              sudo sample "$pid" 3 -file "$R/sample-$t.txt" >/dev/null 2>&1 || true
+            done ) &
+          watcher=$!
+          result=0
+          for i in $(seq 1 12); do
+            echo "Try $i, $(date +%T)"
+            xcodebuild test-without-building -project Mixdeck.xcodeproj -scheme Mixdeck \
+              -only-testing:MixdeckUITests/MixdeckUITests/testAutoDJ \
+              -test-timeouts-enabled YES -default-test-execution-time-allowance 420 -maximum-test-execution-time-allowance 420 \
+              -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$RUNNER_TEMP/test-build" \
+              -resultBundlePath "$R/try$i.xcresult" -parallel-testing-enabled NO > "$R/try$i.log" 2>&1 \
+              || { result=1; echo "::error::Try $i froze or failed, ended $(date +%T)"; grep -E "error:|idle notification" "$R/try$i.log" | head; break; }
+            rm -rf "$R/try$i.xcresult"
+          done
+          kill $watcher; sudo chown -R "$USER" "$R"; exit $result
 
       - name: Collect screenshots taken by tests
         if: ${{ !cancelled() }}
@@ -263,86 +164,3 @@ jobs:
           name: screenshots
           path: ${{ runner.temp }}/screenshots
           retention-days: 14
-
-  release:
-    name: Publish GitHub Release
-    needs: build
-    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    env:
-      TAG: ${{ github.ref_name }}
-      VERSION: ${{ needs.build.outputs.version }}
-      REPO: ${{ github.repository }}
-      OWNER: ${{ github.repository_owner }}
-      PRIVATE: ${{ github.event.repository.private }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: Mixdeck-ipa
-          path: download
-
-      - name: Prepare the release files
-        run: |
-          if [ "$TAG" != "v$VERSION" ]; then
-            echo "::error::Tag $TAG does not match app version $VERSION"
-            exit 1
-          fi
-          mkdir release
-          ipa="release/Mixdeck-$VERSION.ipa"
-          noshare="release/Mixdeck-$VERSION-NoShare.ipa"
-          mv download/Mixdeck.ipa "$ipa"
-          mv download/Mixdeck-NoShare.ipa "$noshare"
-          {
-            python3 scripts/verify_ipa.py "$ipa" --version "$VERSION"
-            echo
-            python3 scripts/verify_ipa.py "$noshare" --no-share --version "$VERSION"
-          } | tee summary.txt
-          {
-            echo "**iPhone install (iOS 17 or later):** download \`Mixdeck-$VERSION.ipa\` below, then follow"
-            echo "[the install steps](https://github.com/$REPO/blob/$TAG/docs/INSTALL.md)."
-            echo
-            echo "If it will not install, use \`Mixdeck-$VERSION-NoShare.ipa\`. It is the same app"
-            echo "without the button in the iPhone share menu."
-            echo
-            echo "**What's new**"
-            echo
-            cat docs/WHATS-NEW.txt
-            echo
-            echo '```'
-            cat summary.txt
-            echo '```'
-          } > notes.md
-
-          # AltStore cannot download from a private repository, so a source would not work there.
-          if [ "$PRIVATE" = "true" ]; then
-            echo "::notice::Private repository: altstore-source.json was not made."
-            exit 0
-          fi
-          icon=$(find ios -path '*AppIcon.appiconset/*' -name '*.png' | sort | head -n 1)
-          if [ -z "$icon" ]; then
-            echo "::error::No app icon PNG found under ios/"
-            exit 1
-          fi
-          cp "$icon" release/icon.png
-          base="https://github.com/$REPO/releases/download/$TAG"
-          python3 scripts/make_source.py "$ipa" \
-            --download-url "$base/Mixdeck-$VERSION.ipa" \
-            --icon-url "$base/icon.png" \
-            --website "https://github.com/$REPO" \
-            --developer "$OWNER" \
-            --notes "$(cat docs/WHATS-NEW.txt)" \
-            --output release/altstore-source.json
-
-      - name: Create the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$TAG" release/* --repo "$REPO" --verify-tag \
-            --title "Mixdeck $VERSION" --notes-file notes.md
