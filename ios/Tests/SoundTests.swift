@@ -90,4 +90,22 @@ final class SoundTests: XCTestCase {
         XCTAssertEqual(SongComment.current(all, at: 14)?.text, "two")
         XCTAssertNil(SongComment.current(all, at: 18))
     }
+
+    func testSoundCloudSongs() async throws {
+        let id = SoundCloud.id(264023874)
+        var song = Song(id: id, title: "Alone", artist: "Marshmello")
+        XCTAssertTrue(song.isOnSoundCloud)
+        XCTAssertEqual(song.videoID, id)
+        XCTAssertNil(song.thumbnail, "YouTube has no picture for it")
+        XCTAssertEqual(song.watchURL.host(), "w.soundcloud.com")
+        song.soundCloud = id
+        XCTAssertEqual(try JSONDecoder().decode(Song.self, from: JSONEncoder().encode(song)).soundCloud, id)
+        XCTAssertFalse(SoundCloud.isSong("J2X5mJ3HDYE"))
+
+        // Chosen before and cleared since: it comes back without asking YouTube.
+        let track = ImportedTrack(title: "Alone", artist: "Marshmello", duration: 273, soundCloud: id)
+        let row = try await ImportService().match(ImportRow(track: track, kept: id), library: [])
+        XCTAssertEqual(row.chosen?.id, id)
+        XCTAssertEqual(row.state, .matched)
+    }
 }

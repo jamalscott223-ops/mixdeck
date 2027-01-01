@@ -1,5 +1,14 @@
 import Foundation
 
+/// Songs that play in SoundCloud's own player have an ID made from their number there. YouTube's IDs are never this long.
+enum SoundCloud {
+    private static let mark = "soundcloud-"
+    static func id(_ number: Int64) -> String { mark + String(number) }
+    static func isSong(_ id: String?) -> Bool { id?.hasPrefix(mark) == true }
+    /// SoundCloud's player page for the song, which links to everything else.
+    static func page(of id: String) -> URL { Net.url("https://w.soundcloud.com/player/", ["url": "https://api.soundcloud.com/tracks/" + id.dropFirst(mark.count), "visual": "true"]) }
+}
+
 /// A song. `id` is its YouTube video ID, or a "song-…" ID when it came from another service and is found on YouTube later.
 struct Song: Codable, Identifiable, Hashable {
     let id: String
@@ -26,6 +35,8 @@ struct Song: Codable, Identifiable, Hashable {
     var video: String?
     /// The cover from the service the song came from.
     var art: URL?
+    /// Its ID on SoundCloud, for when YouTube doesn't have it.
+    var soundCloud: String?
 
     /// The video that plays. Nil until one has been found.
     var videoID: String? { video ?? (isFromElsewhere ? nil : id) }
@@ -39,7 +50,7 @@ struct Song: Codable, Identifiable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case video, art
+        case video, art, soundCloud
         case id, title, artist, duration, genre, energy, liked, addedAt, playCount, skipCount, lastPlayed, unplayable, taste, lyricsOffset, refreshedAt
     }
 
@@ -48,10 +59,12 @@ struct Song: Codable, Identifiable, Hashable {
         guard let duration, duration > 0 else { return 210 }
         return duration
     }
-    var thumbnail: URL? { art ?? videoID.flatMap { URL(string: "https://i.ytimg.com/vi/\($0)/mqdefault.jpg") } }
+    var isOnSoundCloud: Bool { SoundCloud.isSong(videoID) }
+    private var pictured: String? { isOnSoundCloud ? nil : videoID }
+    var thumbnail: URL? { art ?? pictured.flatMap { URL(string: "https://i.ytimg.com/vi/\($0)/mqdefault.jpg") } }
     /// Not every video has this one, so `thumbnail` stands by.
     var largeThumbnail: URL? {
-        guard let art else { return videoID.flatMap { URL(string: "https://i.ytimg.com/vi/\($0)/maxresdefault.jpg") } }
+        guard let art else { return pictured.flatMap { URL(string: "https://i.ytimg.com/vi/\($0)/maxresdefault.jpg") } }
         return Self.larger(art)
     }
     /// Lists use small covers. Spotify, SoundCloud, Apple and Deezer keep a larger one at a matching address.
@@ -60,6 +73,7 @@ struct Song: Codable, Identifiable, Hashable {
         return URL(string: sizes.reduce(art.absoluteString) { $0.replacingOccurrences(of: $1.0, with: $1.1) }) ?? art
     }
     var watchURL: URL {
+        if let videoID, isOnSoundCloud { return SoundCloud.page(of: videoID) }
         if let videoID { return URL(string: "https://www.youtube.com/watch?v=\(videoID)")! }
         return Net.url("https://www.youtube.com/results", ["search_query": "\(artist) \(title)"])
     }
@@ -246,6 +260,7 @@ extension Song {
         refreshedAt = r.value(.refreshedAt, or: Date())
         video = r.maybe(.video)
         art = r.maybe(.art)
+        soundCloud = r.maybe(.soundCloud)
     }
 }
 

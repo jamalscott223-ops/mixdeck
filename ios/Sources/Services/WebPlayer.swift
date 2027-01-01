@@ -48,7 +48,7 @@ final class WebPlayer: NSObject {
         return sound.crossfade > 0 || mixes ? .overlap : .equalizer
     }
     /// Two songs can play over each other right now.
-    var canOverlap: Bool { ready && mode == .overlap && soundState == .on }
+    var canOverlap: Bool { ready && mode == .overlap && (soundState == .on || SoundCloud.isSong(videoID)) }
 
     @ObservationIgnored var onEnded: () -> Void = {}
     @ObservationIgnored var onStatus: () -> Void = {}
@@ -99,7 +99,7 @@ final class WebPlayer: NSObject {
         soundState = mode == .plain ? (sound.isOn || mixes ? .unavailable : .off) : .waiting
         let scripts = webView.configuration.userContentController
         scripts.removeAllUserScripts()
-        for source in [Self.remoteButtons] + (mode == .plain ? [] : [SoundScript.source(for: Self.base)]) {
+        for source in [Self.remoteButtons, Self.cloudSpeed] + (mode == .plain ? [] : [SoundScript.source(for: Self.base)]) {
             scripts.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         }
         webView.loadHTMLString(Self.page.replacingOccurrences(of: "%MODE%", with: mode.rawValue), baseURL: Self.base)
@@ -111,7 +111,7 @@ final class WebPlayer: NSObject {
     }
     /// The equalizer can't work on this video, so it plays as it always did.
     private func playPlain() {
-        guard mode != .plain, let id = videoID else { return }
+        guard mode != .plain, let id = videoID, !SoundCloud.isSong(id) else { return }
         soundFailures += 1
         plainVideo = id
         reload()
@@ -134,7 +134,8 @@ final class WebPlayer: NSObject {
             status = .failed("This song’s YouTube link is damaged.")
             return
         }
-        let overlap = autoplay && canOverlap ? mix : nil
+        // There is one SoundCloud player, so two of its songs can't overlap.
+        let overlap = autoplay && canOverlap && !(SoundCloud.isSong(id) && SoundCloud.isSong(videoID)) ? mix : nil
         videoID = id
         prepared = nil
         // Going back to the equalizer after a song without it waits until the app is open: a locked phone may not load a page.
@@ -149,7 +150,7 @@ final class WebPlayer: NSObject {
         if let overlap {
             script("cross('\(id)',\(start),{style:'\(overlap.style.rawValue)',seconds:\(overlap.seconds),match:\(overlap.matchesBeat)})")
         } else {
-            script("cut()")
+            script("cut();choose('\(id)')")
             run("\(autoplay ? "loadVideoById" : "cueVideoById")({videoId:'\(id)',startSeconds:\(start)})")
             script(fadesIn ? "ramp(20,100,3000)" : "full()")
         }
@@ -223,7 +224,7 @@ final class WebPlayer: NSObject {
         watchdog = Task { [weak self] in
             try? await Task.sleep(for: .seconds(15))
             guard !Task.isCancelled, let self, self.status == .loading, !self.needsTap else { return }
-            if self.ready, self.mode != .plain { return self.playPlain() }
+            if self.ready, self.mode != .plain, !SoundCloud.isSong(self.videoID) { return self.playPlain() }
             if !self.ready { self.pageFailed = true }
             self.status = .failed("This is taking too long. Check your connection.")
             if let id = self.videoID { self.onRefused(id, false) }
@@ -272,6 +273,11 @@ final class WebPlayer: NSObject {
             // 2: bad ID. 100: removed or private. 101 and 150: the owner blocks other apps, but YouTube also sends 150
             // when it wants to check that this isn't a bot, so one refusal doesn't prove anything about the video.
             let code = Int(value)
+            if SoundCloud.isSong(id) {
+                // 900: SoundCloud only gives a preview. 901: it never started, which may be the connection.
+                status = .failed(code == 901 ? "SoundCloud didn’t start this song. Check your connection." : code == 900 ? "SoundCloud only plays a preview of this song." : "This song isn’t on SoundCloud any more.")
+                return onRefused(id, code != 901)
+            }
             if mode != .plain, ![2, 100, 101, 150].contains(code) { return playPlain() }
             switch code {
             case 2, 100: status = .failed("This video was removed or is private.")
@@ -302,6 +308,17 @@ final class WebPlayer: NSObject {
         navigator.mediaSession.setActionHandler('previoustrack', function() { webkit.messageHandlers.remote.postMessage('back'); });
       } catch (e) {}
     }, true);
+    """
+
+    /// SoundCloud's player has no speed setting of its own.
+    private static let cloudSpeed = """
+    if (window !== window.top && location.hostname === 'w.soundcloud.com') (function() {
+      var heard = [], speed = 1, play = HTMLMediaElement.prototype.play;
+      function set() { heard.forEach(function(one) { one.playbackRate = speed; }); }
+      HTMLMediaElement.prototype.play = function() { if (heard.indexOf(this) < 0) heard.push(this); set(); return play.apply(this, arguments); };
+      document.addEventListener('playing', set, true);
+      addEventListener('message', function(e) { if (e.source === window.parent && e.data && e.data.mixdeckRate) { speed = Number(e.data.mixdeckRate) || 1; set(); } });
+    })();
     """
 
     private static let page = #"""
@@ -343,7 +360,103 @@ final class WebPlayer: NSObject {
       // iOS only lets the frame keep its sound on a locked phone if it has this. The app has no microphone access to give.
       if (mode !== 'plain') { var frame = document.getElementById(spot.id); if (frame) frame.allow = (frame.allow ? frame.allow + '; ' : '') + 'autoplay; microphone'; }
     }
-    function front() { players.forEach(function(one, i) { var frame = document.getElementById('p' + i); if (frame) { frame.style.zIndex = i === active ? 2 : 1; frame.style.pointerEvents = i === active ? 'auto' : 'none'; } }); }
+    // SoundCloud's own player, for songs that are only there. It behaves like a YouTube player, so it can be p. On an iPhone its
+    // sound can't be changed, so in a mix only the YouTube song fades. Made when first needed.
+    var cloud = null;
+    function isCloud(id) { return String(id).indexOf('soundcloud-') === 0; }
+    function slotFor(id) { return isCloud(id) ? 2 : active === 2 ? 0 : 1 - active; }
+    // Puts the right player in charge before a song loads.
+    function choose(id) {
+      var to = isCloud(id) ? 2 : active === 2 ? 0 : active;
+      if (to === active) return;
+      var old = p;
+      active = to;
+      p = to === 2 ? makeCloud() : players[to];
+      front();
+      old.stopVideo();
+    }
+    function makeCloud() {
+      if (cloud) return cloud;
+      var frame = document.createElement('iframe'), me = {}, w = null, E, turn = 0;
+      var id = '', at = 0, length = 0, state = -1, startAt = 0, wants = false, open = false, last = 0, jumped = 0, jumps = 0, speed = 1;
+      frame.id = 'cloud';
+      frame.allow = 'autoplay; encrypted-media; microphone';
+      document.body.appendChild(frame);
+      function link() { return 'https://api.soundcloud.com/tracks/' + id.slice(11); }
+      function set(to) {
+        if (state === to) return;
+        state = to;
+        if (active !== 2) return;
+        if (going && !going.began && to === 1) overlap();
+        say('state', to); tick();
+      }
+      function fail(code) { if (active === 2 && id) say('error', code); }
+      function pace() { if (frame.contentWindow) frame.contentWindow.postMessage({mixdeckRate: speed}, '*'); }
+      function listen() {
+        w.bind(E.PLAY, function() { if (open && !wants) w.pause(); });
+        w.bind(E.PLAY_PROGRESS, function(e) {
+          if (!open) return;
+          var now = e.currentPosition / 1000, runs = now > last && now < last + 3;
+          last = now;
+          if (!wants || !runs) return;
+          // A jump made before the song runs is forgotten, so it is made now and checked.
+          if (startAt) {
+            if (Math.abs(now - startAt) < 5 || jumps > 3) startAt = 0;
+            else { if (Date.now() - jumped > 1500) { jumped = Date.now(); jumps++; w.seekTo(startAt * 1000); } return; }
+          }
+          at = now; set(1);
+        });
+        w.bind(E.PAUSE, function() { if (open && state === 1 && at < length - 1) set(2); });
+        w.bind(E.FINISH, function() { if (open) { wants = false; set(0); } });
+        w.bind(E.ERROR, function() { fail(100); });
+      }
+      function loaded(mine) {
+        if (mine !== turn) return;
+        w.getCurrentSound(function(s) {
+          if (mine !== turn) return;
+          if (!s) return fail(100);
+          length = s.duration / 1000;
+          if ((s.full_duration || s.duration) - s.duration > 5000) return fail(900);   // only a preview
+          open = true; pace();
+          if (!wants) return set(5);
+          w.play();
+          setTimeout(function() { if (mine === turn && wants && state === -1) fail(901); }, 12000);
+        });
+      }
+      function load(what, autoplay) {
+        var mine = ++turn;
+        open = false; id = what.videoId; startAt = what.startSeconds || 0; at = startAt; length = 0; wants = autoplay; state = -1; last = jumped = jumps = 0;
+        if (w) { w.pause(); return w.load(link(), {auto_play: false, single_active: false, show_comments: false, hide_related: true, visual: true, callback: function() { loaded(mine); }}); }
+        function begin() {
+          if (mine !== turn) return;
+          frame.src = 'https://w.soundcloud.com/player/?url=' + encodeURIComponent(link()) + '&auto_play=false&single_active=false&show_comments=false&hide_related=true&visual=true';
+          w = SC.Widget(frame); E = SC.Widget.Events;
+          w.bind(E.READY, function ready() { w.unbind(E.READY); listen(); if (mine === turn) loaded(mine); else load({videoId: id, startSeconds: startAt}, wants); });
+        }
+        if (window.SC) return begin();
+        var s = document.createElement('script');
+        s.src = 'https://w.soundcloud.com/player/api.js'; s.onload = begin; s.onerror = function() { fail(901); };
+        document.head.appendChild(s);
+      }
+      me.loadVideoById = function(what) { load(what, true); };
+      me.cueVideoById = function(what) { load(what, false); };
+      me.playVideo = function() { wants = true; if (open) w.play(); };
+      me.pauseVideo = function() { wants = false; if (open) w.pause(); };
+      me.stopVideo = function() { turn++; wants = false; if (open) w.pause(); open = false; at = 0; state = -1; };
+      me.seekTo = function(s) { at = last = s; if (open && (state === 1 || state === 2)) w.seekTo(s * 1000); else startAt = s; };
+      me.setPlaybackRate = function(r) { speed = r; pace(); };
+      me.setVolume = me.mute = me.unMute = function() {};
+      me.getCurrentTime = function() { return at; };
+      me.getDuration = function() { return length; };
+      me.getPlayerState = function() { return state; };
+      me.getVideoData = function() { return {video_id: id}; };
+      return cloud = me;
+    }
+
+    function front() {
+      if (cloud) { var f = document.getElementById('cloud'); f.style.zIndex = active === 2 ? 2 : 0; f.style.pointerEvents = active === 2 ? 'auto' : 'none'; }
+      players.forEach(function(one, i) { var frame = document.getElementById('p' + i); if (frame) { frame.style.zIndex = i === active ? 2 : 1; frame.style.pointerEvents = i === active ? 'auto' : 'none'; } });
+    }
     function tell(i, order) { var frame = document.getElementById('p' + i); if (mode !== 'plain' && frame && frame.contentWindow) frame.contentWindow.postMessage({mixdeckSound: order}, '*'); }
 
     function equalize(bands, room) { players.forEach(function(one, i) { tell(i, {bands: bands, room: room}); }); }
@@ -351,6 +464,7 @@ final class WebPlayer: NSObject {
     var asked = 0, answers = {};
     addEventListener('message', function(e) { var h = e.data && e.data.mixdeckHeard; if (h && answers[h.ask]) { answers[h.ask](h); delete answers[h.ask]; } });
     function ask(i) {
+      if (i === 2) return Promise.resolve(null);   // SoundCloud's sound can't be heard here
       return new Promise(function(done) {
         var id = ++asked;
         answers[id] = done;
@@ -361,8 +475,8 @@ final class WebPlayer: NSObject {
 
     // The next song runs without being heard for a few seconds, to find its beat and where its sound begins. Then it waits.
     function prepare(id, at, free) {
-      if (players.length < 2 || going || (warmup && warmup.key === id + '@' + at)) return;
-      var i = 1 - active;
+      if (players.length < 2 || isCloud(id) || going || (warmup && warmup.key === id + '@' + at)) return;
+      var i = slotFor(id);
       warmup = {i: i, key: id + '@' + at, at: at, heard: 0, beat: null, start: at, tries: free ? 2 : 0};
       tell(i, {fade: [0, 0, 0], clear: 1, forget: 1});
       players[i].mute();
@@ -401,8 +515,8 @@ final class WebPlayer: NSObject {
       if (ready) warmup = null;
       cut();
       going = {old: p, was: active, plan: plan, began: false, beat: ready && ready.beat};
-      active = 1 - active;
-      p = players[active];
+      active = slotFor(id);
+      p = active === 2 ? makeCloud() : players[active];
       front();
       tell(active, {fade: [0, 0, 0]});
       p.mute();
@@ -445,7 +559,7 @@ final class WebPlayer: NSObject {
       g.matched = matched;
       var left = g.old.getDuration() - g.old.getCurrentTime();
       var seconds = Math.max(0.5, Math.min(plan.seconds, left > 0 ? left / (a ? a.rate : 1) - 0.2 : plan.seconds));
-      var style = plan.style !== 'auto' ? plan.style : seconds < 5 ? 'smooth' : matched ? 'bass' : 'filter';
+      var style = plan.style !== 'auto' ? plan.style : g.was === 2 || active === 2 || seconds < 5 ? 'smooth' : matched ? 'bass' : 'filter';
       tell(g.was, {mix: {side: 'out', style: style, seconds: seconds, beat: length}});
       tell(active, {mix: {side: 'in', style: style, seconds: seconds, beat: length}});
       webkit.messageHandlers.player.postMessage({event: 'mixed', style: style, matched: matched, from: found ? found.bpm : 0, to: mine ? mine.bpm : 0});

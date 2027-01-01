@@ -55,8 +55,9 @@ struct NowPlayingView: View {
                 .font(.subheadline.weight(.semibold)).foregroundStyle(.dj).lineLimit(1)
                 .accessibilityLabel("Auto DJ, \(app.currentSection?.name ?? "your queue")")
         } else {
-            Text("YouTube").font(.footnote.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
-                .accessibilityLabel("Playing from YouTube")
+            let service = app.currentSong?.isOnSoundCloud == true ? "SoundCloud" : "YouTube"
+            Text(service).font(.footnote.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
+                .accessibilityLabel("Playing from \(service)")
         }
     }
 
@@ -365,7 +366,7 @@ private struct PlayerNotice: View {
             Notice(text: why, symbol: "exclamationmark.triangle.fill") {
                 HStack(spacing: Space.m) {
                     Button("Try Again") { app.togglePlay() }
-                    Link("Open in YouTube", destination: song.watchURL)
+                    Link(song.isOnSoundCloud ? "Open in SoundCloud" : "Open in YouTube", destination: song.watchURL)
                 }
                 .buttonStyle(.bordered).font(.subheadline)
             }

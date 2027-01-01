@@ -10,6 +10,11 @@ struct ImportedTrack: Codable, Hashable, Identifiable {
     var videoID: String?
     /// The cover, when the source gives one.
     var art: URL?
+    /// Its ID on SoundCloud, when the whole song plays there.
+    var soundCloud: String?
+
+    /// The original on SoundCloud, offered beside what YouTube has.
+    var original: VideoCandidate? { soundCloud.map { VideoCandidate(id: $0, title: title, channel: artist.isEmpty ? "SoundCloud" : artist, duration: duration) } }
 }
 
 struct ImportedPlaylist: Equatable {

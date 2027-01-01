@@ -638,7 +638,7 @@ struct ImportReview: View {
     }
 }
 
-private func thumbnail(_ v: VideoCandidate) -> URL? { URL(string: "https://i.ytimg.com/vi/\(v.id)/mqdefault.jpg") }
+private func thumbnail(_ v: VideoCandidate) -> URL? { SoundCloud.isSong(v.id) ? nil : URL(string: "https://i.ytimg.com/vi/\(v.id)/mqdefault.jpg") }
 
 private struct MatchRow: View {
     let row: ImportRow
@@ -694,7 +694,7 @@ private struct MatchRow: View {
 }
 
 private func videoDetail(_ v: VideoCandidate, withTitle: Bool) -> String {
-    [withTitle ? v.title : nil, v.channel, v.duration.map(clock)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    [SoundCloud.isSong(v.id) ? "On SoundCloud" : nil, withTitle ? v.title : nil, v.channel, v.duration.map(clock)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
 }
 
 // MARK: - One song
@@ -796,7 +796,7 @@ struct ImportRowView: View {
         .accessibilityHint("Uses this video")
         .accessibilityAddTraits(isChosen ? [.isButton, .isSelected] : .isButton)
         .swipeActions(allowsFullSwipe: false) {
-            if let url = URL(string: "https://www.youtube.com/watch?v=\(v.id)") {
+            if let url = SoundCloud.isSong(v.id) ? SoundCloud.page(of: v.id) : URL(string: "https://www.youtube.com/watch?v=\(v.id)") {
                 Button("Watch in YouTube", systemImage: "arrow.up.right.square") { openURL(url) }
             }
         }

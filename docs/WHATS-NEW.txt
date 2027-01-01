@@ -1,4 +1,3 @@
-- Auto DJ now mixes any two songs: the next one starts while the first still plays, and the beats line up when the songs are close enough. If they aren't, it still makes a smooth change.
-- Your own mix for two songs: on the player, tap Mix Into Next Song. Pick the style, the length and where each song comes in, then tap Hear It. It is saved for those two songs.
-- Comments: write one on a song and it is pinned to that moment, shown on the bar, and pops up when the song gets there. They stay on your iPhone.
-- While Auto DJ is on or you have a saved mix, songs play in YouTube's standard quality.
+- SoundCloud songs that YouTube doesn't have now play from SoundCloud, with no key and no sign-in. Paste a SoundCloud link to add them.
+- Auto DJ mixes them too: the YouTube song fades around the SoundCloud one. iPhones don't let apps change SoundCloud's own sound, so the equalizer, beat matching and fades don't reach it. When YouTube has the same song, that version plays, and everything works.
+- SoundCloud's paid songs only give a preview without an account, so those always come from YouTube.

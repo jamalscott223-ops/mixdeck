@@ -351,11 +351,13 @@ final class AppModel {
     }
 
     private func lookUp(_ song: Song) async throws -> String? {
-        let track = ImportedTrack(title: song.title, artist: song.artist, duration: song.duration)
+        let track = ImportedTrack(title: song.title, artist: song.artist, duration: song.duration, soundCloud: song.soundCloud)
         let row = try await importer.match(ImportRow(track: track), library: [])
-        let good = Matcher.rank(track, row.candidates).filter { $0.score >= Matcher.maybe && !refusedVideos.contains($0.video.id) }.map(\.video.id)
-        guard let best = good.first else { return nil }
-        spares[song.id] = Array(good.dropFirst().prefix(2))
+        let good = Matcher.rank(track, row.candidates.filter { !SoundCloud.isSong($0.id) }).filter { $0.score >= Matcher.maybe && !refusedVideos.contains($0.video.id) }.map(\.video.id)
+        let isSure = row.state == .matched && !SoundCloud.isSong(row.chosen?.id)
+        let original = song.soundCloud.flatMap { refusedVideos.contains($0) ? nil : $0 }
+        guard let best = isSure ? good.first ?? original : original ?? good.first else { return nil }
+        spares[song.id] = Array((good + [original].compactMap { $0 }).filter { $0 != best }.prefix(3))
         library.edit(song.id) { $0.video = best; $0.refreshedAt = Date() }
         return best
     }

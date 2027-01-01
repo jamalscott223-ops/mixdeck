@@ -132,6 +132,8 @@ enum SoundScript {
           meter.getFloatTimeDomainData(samples);
           silent = samples.some(function(s) { return s !== 0; }) ? 0 : silent + 1;
         }
+        // Faded out on purpose, for example while the next song warms up.
+        if (fader.gain.value < 0.01) silent = 0;
         if (silent === 12) tell('silent');
       }, 1000);
 

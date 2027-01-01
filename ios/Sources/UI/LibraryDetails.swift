@@ -495,12 +495,12 @@ struct SongDetails: View {
             energy(song)
             facts(song)
             Section {
-                Link(destination: song.watchURL) { Label("Open in YouTube", systemImage: "arrow.up.right.square") }
+                Link(destination: song.watchURL) { Label(song.isOnSoundCloud ? "Open in SoundCloud" : "Open in YouTube", systemImage: "arrow.up.right.square") }
                 if song.unplayable {
                     Button("Try Playing Again", systemImage: "arrow.clockwise") { library.edit(id) { $0.unplayable = false }; app.play([id]) }
                 }
             } footer: {
-                if song.unplayable { Text("YouTube didn’t allow this video outside its own app last time.") }
+                if song.unplayable { Text(song.isOnSoundCloud ? "SoundCloud didn’t play this song last time." : "YouTube didn’t allow this video outside its own app last time.") }
             }
         }
         .navigationTitle("Song Details")

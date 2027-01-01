@@ -142,7 +142,11 @@ struct SharePages {
         func part(_ kind: String) -> [String: Any]? { parts.first { $0["hydratable"] as? String == kind }?["data"] as? [String: Any] }
         func track(_ item: [String: Any]) -> ImportedTrack? {
             guard let title = item["title"] as? String else { return nil }
-            return Self.uploaded(title, by: PageData.at(item, "user", "username") as? String ?? "", duration: Self.milliseconds(item["duration"]), art: item["artwork_url"] as? String)
+            let whole = Self.milliseconds(item["full_duration"]) ?? Self.milliseconds(item["duration"])
+            var track = Self.uploaded(title, by: PageData.at(item, "user", "username") as? String ?? "", duration: whole, art: item["artwork_url"] as? String)
+            // Without an account SoundCloud plays only half a minute of these.
+            if item["policy"] as? String != "SNIP", let id = (item["id"] as? NSNumber)?.int64Value { track.soundCloud = SoundCloud.id(id) }
+            return track
         }
         if let sound = part("sound") {
             return ImportedPlaylist(name: sound["title"] as? String ?? "SoundCloud", source: "SoundCloud", tracks: [track(sound)].compactMap { $0 })
@@ -172,7 +176,9 @@ struct SharePages {
         let (data, http) = try await Net.patient(Net.page(url), with: send)
         guard http.statusCode == 200, let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return nil }
         let ending = " by \(reply.author_name)"
-        return Self.uploaded(reply.title.hasSuffix(ending) ? String(reply.title.dropLast(ending.count)) : reply.title, by: reply.author_name, duration: nil, art: reply.thumbnail_url)
+        var track = Self.uploaded(reply.title.hasSuffix(ending) ? String(reply.title.dropLast(ending.count)) : reply.title, by: reply.author_name, duration: nil, art: reply.thumbnail_url)
+        track.soundCloud = SoundCloud.id(id)
+        return track
     }
 
     /// Musi's songs are YouTube videos already, so they need no matching.

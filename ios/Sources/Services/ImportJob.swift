@@ -249,6 +249,10 @@ struct ImportService {
         var row = row
         let chosenBefore = row.kept ?? row.track.videoID
         row.kept = nil
+        if text == nil, let id = chosenBefore, id == row.track.soundCloud, let original = row.track.original {
+            row.candidates = [original]; row.chosen = original; row.state = .matched
+            return row
+        }
         if text == nil, let id = chosenBefore {
             let video = try await youtube.lookUp(id)
             if let video {
@@ -277,6 +281,11 @@ struct ImportService {
         case Matcher.sure...: row.chosen = ranked[0].video; row.state = .matched
         case Matcher.maybe...: row.chosen = ranked[0].video; row.state = .review
         default: row.chosen = nil; row.state = .missing
+        }
+        if let original = row.track.original {
+            row.candidates.append(original)
+            // YouTube's version can have the equalizer and full mixing. The real song beats one that may be wrong, though.
+            if text == nil, row.state != .matched { row.chosen = original; row.state = .matched }
         }
         return row
     }

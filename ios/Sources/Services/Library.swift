@@ -242,6 +242,7 @@ final class Library {
             s = known[id] ?? Song(id: id, title: t.title, artist: t.artist, duration: t.duration)
         }
         if s.art == nil { s.art = t.art }
+        if s.soundCloud == nil { s.soundCloud = t.soundCloud }
         return s
     }
 
@@ -421,6 +422,7 @@ final class Library {
             var s = Self.song(for: v, known: songs[v.id])
             // The source's names are cleaner than video titles.
             if s.art == nil { s.art = row.track.art }
+            if s.soundCloud == nil { s.soundCloud = row.track.soundCloud }
             if row.track.videoID == nil { s.title = row.track.title; if !row.track.artist.isEmpty { s.artist = row.track.artist } }
             songs[v.id] = s
             return v.id
