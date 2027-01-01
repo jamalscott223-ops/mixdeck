@@ -956,3 +956,25 @@ final class NewFeatureTests: XCTestCase {
         XCTAssertEqual(ListeningStats(events: [], songs: [:]).streak, 0)
     }
 }
+
+@MainActor
+final class LongPageTests: XCTestCase {
+    /// Reads a public list of 500 songs live, and measures how long the app would ever leave a tap unanswered meanwhile.
+    func testReadingALongSpotifyPageKeepsTheAppSmooth() async throws {
+        var longest = 0.0
+        let watch = Task { @MainActor in
+            var last = ProcessInfo.processInfo.systemUptime
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(50))
+                let now = ProcessInfo.processInfo.systemUptime
+                longest = max(longest, now - last)
+                last = now
+            }
+        }
+        defer { watch.cancel() }
+        let url = URL(string: "https://open.spotify.com/playlist/5Rrf7mqN8uus2AaQQQNdc1")!
+        guard let list = try? await ListReader.tracks(at: url, on: .spotify, progress: { _, _ in }) else { throw XCTSkip("Spotify didn’t answer this machine") }
+        XCTAssertGreaterThan(list.tracks.count, 100)
+        XCTAssertLessThan(longest, 2, "The app stood still for \(longest) seconds")
+    }
+}

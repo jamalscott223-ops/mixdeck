@@ -425,7 +425,11 @@ final class SavedDataTests: XCTestCase {
 
     func testEveryFieldIsSavedAndRead() throws {
         let song = fullSong()
-        let list = Playlist(name: "Mix", songIDs: ["a", "b"], source: "Spotify", sourceURL: URL(string: "https://example.com"))
+        var list = Playlist(name: "Mix", songIDs: ["a", "b"], source: "Spotify", sourceURL: URL(string: "https://example.com"))
+        list.isPinned = true
+        list.folder = "Gym"
+        list.note = "Loud"
+        list.cover = "cover.jpg"
         let section = DJSection(name: "S", isOn: false, minutes: 35, energy: 5, genre: "house", familiarity: 0.25)
         let smart = SmartPlaylist(name: "P", order: .neverPlayed, genre: "pop", minEnergy: 2, maxEnergy: 4, likedOnly: true, limit: 7)
         let taste = Taste(artists: ["band": 0.5], genres: ["house": -0.5])

@@ -298,8 +298,11 @@ final class MixdeckUITests: XCTestCase {
         let go = app.buttons["importButton"]
         if !go.isHittable { app.swipeUp() }
         go.tap()
+        // While Spotify's page is being read, looking at the screen can take the test longer than it is allowed to on the build
+        // machines. That the app itself stays smooth is checked by testReadingALongSpotifyPageKeepsTheAppSmooth.
+        Thread.sleep(forTimeInterval: 120)
         let add = app.buttons["addPlaylistButton"]
-        guard add.waitForExistence(timeout: 240) else { shot("29 Spotify failed"); throw XCTSkip("Spotify didn’t answer this machine") }
+        guard add.waitForExistence(timeout: 120) else { shot("29 Spotify failed"); throw XCTSkip("Spotify didn’t answer this machine") }
         shot("29 Spotify import")
         let count = Int(add.label.filter(\.isNumber)) ?? 0
         guard count > 100 else { throw XCTSkip("Spotify’s full page didn’t open here. Songs read: \(count)") }
