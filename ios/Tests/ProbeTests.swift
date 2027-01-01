@@ -80,7 +80,8 @@ final class ProbeTests: XCTestCase {
         web.load(URLRequest(url: URL(string: "http://localhost:8099/sc.html")!))
         for _ in 0..<40 {
             try await Task.sleep(for: .seconds(1.5))
-            if (try? await web.callAsyncJavaScript("return typeof SC + typeof open_", contentWorld: .page) as? String) == "objectfunction" || (try? await web.callAsyncJavaScript("return typeof SC + typeof open_", contentWorld: .page) as? String) == "functionfunction" { break }
+let kind = try? await web.callAsyncJavaScript("return typeof SC + typeof open_", contentWorld: .page) as? String
+            if kind == "objectfunction" || kind == "functionfunction" { break }
         }
         return web
     }
