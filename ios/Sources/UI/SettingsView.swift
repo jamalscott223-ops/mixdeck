@@ -158,7 +158,7 @@ private struct TasteSettings: View {
                     Button("Reset", role: .destructive) { reset() }
                 } message: { Text("This can’t be undone. Your likes and history stay.") }
         } header: { Text("Auto DJ") } footer: {
-            Text(isEmpty ? "Auto DJ hasn’t learned anything yet. Tap More or Less while it plays." : "Forgets every time you tapped More or Less.")
+            Text(isEmpty ? "Auto DJ hasn’t learned anything yet. It learns from what you finish, skip and like." : "Forgets what it learned from your listening and from More and Less.")
         }
     }
 

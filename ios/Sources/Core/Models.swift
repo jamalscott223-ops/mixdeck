@@ -125,18 +125,28 @@ struct Taste: Codable, Equatable {
 
     var isEmpty: Bool { artists.isEmpty && genres.isEmpty }
 
-    mutating func learn(_ song: Song, more: Bool) {
-        let step = more ? 0.34 : -0.34
+    /// What listening itself shows. Each time counts a little, and never as much as being told.
+    static let finished = 0.1, skipped = -0.15, liked = 0.3
+    private static let quietLimit = 0.6
+
+    mutating func learn(_ song: Song, more: Bool) { learn(song, by: more ? 0.34 : -0.34, limit: 1) }
+    mutating func learn(_ song: Song, by step: Double) { learn(song, by: step, limit: Self.quietLimit) }
+
+    private mutating func learn(_ song: Song, by step: Double, limit: Double) {
         func nudge(_ table: inout [String: Double], _ key: String, _ by: Double) {
             guard !key.isEmpty else { return }
-            table[key] = min(1, max(-1, (table[key] ?? 0) + by))
+            let old = table[key] ?? 0
+            // Something already past the limit stays where it is.
+            table[key] = by > 0 ? max(old, min(limit, old + by)) : min(old, max(-limit, old + by))
         }
-        nudge(&artists, song.artist.lowercased(), step)
+        nudge(&artists, Self.key(song), step)
         nudge(&genres, song.genre?.lowercased() ?? "", step / 2)
     }
+    /// "A, B" and "A feat. C" teach about A.
+    private static func key(_ song: Song) -> String { MusicBrainz.mainArtist(song.artist).lowercased() }
 
     func score(_ song: Song) -> Double {
-        let artist = artists[song.artist.lowercased()] ?? 0
+        let artist = artists.isEmpty ? 0 : artists[Self.key(song)] ?? 0
         let genre = song.genre.flatMap { genres[$0.lowercased()] } ?? 0
         return artist * 0.8 + genre * 0.5 + Double(song.taste) * 0.5
     }

@@ -197,7 +197,7 @@ private struct PlayerPage: View {
                     shortcuts
                 }
                 upNext
-                if app.dj != .off { DJPanel() }
+                if app.dj != .off { DJPanel() } else if app.isMixing { MixTeacher() }
                 radio
             }
             .padding(.horizontal, Space.margin).padding(.top, showsCover ? Space.xs : Space.l).padding(.bottom, Space.xxl)

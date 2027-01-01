@@ -271,7 +271,9 @@ final class Library {
 
     func toggleLike(_ id: String) {
         edit(id) { $0.liked.toggle() }
-        if song(id)?.liked == true { save([id]) }
+        guard let song = song(id), song.liked else { return }
+        save([id])
+        data.taste.learn(song, by: Taste.liked)
     }
 
     var liked: [Song] { librarySongs.filter(\.liked) }

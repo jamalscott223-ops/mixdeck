@@ -7,7 +7,7 @@ An iPhone music player for YouTube, with playlist import and an optional Auto DJ
 ## What it does
 
 - Plays through YouTube's official embedded player.
-- **Auto DJ** works on any song: play something, tap Auto DJ on the player, and it picks what comes next. Keep several mixes with their own settings (new songs or yours, energy, genre, how early to leave a song, skip intros). When it is off, only you change the queue.
+- **Auto DJ** works on any song: play something, tap Auto DJ on the player, and it picks what comes next. Keep several mixes with their own settings (new songs or yours, energy, genre, how early to leave a song, skip intros). When it is off, only you change the queue. It learns from the songs you finish, skip and like, and that stays on your iPhone.
 - **Planned sets** are built from sections you control (length, energy, genre, familiar or new). You review the songs before anything plays.
 - **Playlist import** from a pasted link or the share button, with a review screen to replace, retry or skip matches.
 - Queue, playlists, smart playlists, synced lyrics, song radio, sleep timer, listening stats, backup, and a "Start Auto DJ" shortcut for Siri.

@@ -38,6 +38,28 @@ final class InsightTests: XCTestCase {
         XCTAssertEqual(t.score(song("c", "Unknown")), 0)
     }
 
+    func testListeningTeachesLessThanBeingTold() {
+        var t = Taste()
+        let band = song("a", "Band, Guest"), other = song("b", "Other")
+        for _ in 0..<30 { t.learn(band, by: Taste.finished); t.learn(other, by: Taste.skipped) }
+        XCTAssertEqual(t.artists["band"] ?? 0, 0.6, accuracy: 0.001, "The main artist is what counts")
+        XCTAssertEqual(t.artists["other"] ?? 0, -0.6, accuracy: 0.001)
+        for _ in 0..<3 { t.learn(band, more: true) }
+        t.learn(band, by: Taste.finished)
+        XCTAssertEqual(t.artists["band"], 1, "Listening never takes back what the user said")
+        XCTAssertGreaterThan(t.score(song("c", "Band feat. Someone")), 0)
+    }
+
+    func testNewSongsFollowTasteAndTakeTurns() {
+        var rng = SeededRNG(state: 3)
+        var taste = Taste()
+        for _ in 0..<3 { taste.learn(song("x", "Best"), more: true) }
+        let found = [song("1", "Plain"), song("2", "Other"), song("3", "Best"), song("4", "Best")]
+        let order = DJMix.ranked(found, taste: taste, using: &rng).map(\.artist)
+        XCTAssertEqual(order.first, "Best")
+        XCTAssertEqual(order.last, "Best", "Everyone gets a turn before an artist plays again")
+    }
+
     func testPlannerFollowsTaste() {
         var rng = SeededRNG(state: 5)
         var taste = Taste()
@@ -701,6 +723,22 @@ final class AutoDJTests: XCTestCase {
         XCTAssertEqual(app.queue.upNext.count, 1)
         XCTAssertEqual(app.currentSong?.id, "s0")
         XCTAssertFalse(app.player.isPlaying)
+    }
+
+    func testLearnsFromSkipsFinishesAndLikes() {
+        let app = makeApp(songs: 4)
+        app.isMixing = false
+        app.play(["s0", "s1", "s2"])
+        app.skip()
+        XCTAssertTrue(app.library.data.taste.isEmpty, "A song that never played says nothing")
+        app.player.onTime(1)
+        app.skip()
+        XCTAssertLessThan(app.library.data.taste.artists["artist 1"] ?? 0, 0)
+        for second in 1...40 { app.player.onTime(Double(second)) }
+        app.player.onEnded()
+        XCTAssertGreaterThan(app.library.data.taste.artists["artist 2"] ?? 0, 0)
+        app.library.toggleLike("s3")
+        XCTAssertGreaterThan(app.library.data.taste.artists["artist 3"] ?? 0, 0)
     }
 
     func testPlaceWorthGoingBackTo() {

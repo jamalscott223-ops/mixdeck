@@ -45,6 +45,22 @@ struct DJMix: Codable, Identifiable, Hashable {
     /// What decides the songs. The rest can change without picking again.
     var choices: [String] { [source.rawValue, String(staysClose), String(energy), genre] }
 
+    /// New songs in the order this user should hear them: liked artists sooner, with enough luck left for unknown ones.
+    /// Each artist gets one turn before any gets a second.
+    static func ranked<G: RandomNumberGenerator>(_ songs: [Song], taste: Taste, using rng: inout G) -> [Song] {
+        var scored: [(song: Song, score: Double)] = []
+        for (place, song) in songs.enumerated() {
+            scored.append((song: song, score: taste.score(song) - Double(place) * 0.01 + Double.random(in: 0..<0.3, using: &rng)))
+        }
+        scored.sort { $0.score > $1.score }
+        var first: [Song] = [], again: [Song] = []
+        var seen = Set<String>()
+        for entry in scored {
+            if seen.insert(MusicBrainz.mainArtist(entry.song.artist).lowercased()).inserted { first.append(entry.song) } else { again.append(entry.song) }
+        }
+        return first + again
+    }
+
     /// Takes turns between new songs and the user's own.
     static func alternate(_ a: [String], _ b: [String]) -> [String] {
         var seen = Set<String>()

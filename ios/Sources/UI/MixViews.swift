@@ -48,6 +48,22 @@ struct MixBar: View {
     }
 }
 
+/// Tells Auto DJ straight out what it otherwise learns from listening.
+struct MixTeacher: View {
+    @Environment(AppModel.self) private var app
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            HStack(spacing: Space.s) {
+                Button("Less", systemImage: "hand.thumbsdown") { app.teach(more: false) }.accessibilityLabel("Less like this")
+                Button("More", systemImage: "hand.thumbsup") { app.teach(more: true) }.accessibilityLabel("More like this")
+            }
+            .buttonStyle(.bordered).tint(.dj).font(.subheadline.weight(.medium))
+            Text("Auto DJ also learns from what you finish, skip and like.").font(.footnote).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 /// The user's own mixes, and what each one does.
 struct MixSettings: View {
     @Environment(AppModel.self) private var app
@@ -67,7 +83,7 @@ struct MixSettings: View {
             Section {
                 Toggle("Auto DJ", isOn: $app.isMixing).tint(.dj)
             } footer: {
-                Text("Works on any song. It picks what plays next until you turn it off, which also takes its picks out of the queue. Songs you queued stay.")
+                Text("Works on any song. It picks what plays next until you turn it off, which also takes its picks out of the queue. Songs you queued stay. It gets to know you from what you finish, skip and like, and all of that stays on this iPhone.")
             }
             Section("Your Mixes") {
                 ForEach(library.data.mixes) { one in

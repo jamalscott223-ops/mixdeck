@@ -1,3 +1,4 @@
+- Auto DJ gets to know you: it learns from the songs you finish, skip and like, and picks new music to match. More and Less buttons teach it faster.
 - Opens where you left off in the song you last played.
 - A song that is slow to load gets a second try instead of stopping the music.
 - Play goes on to songs you added after the queue ran out, instead of repeating the last one.

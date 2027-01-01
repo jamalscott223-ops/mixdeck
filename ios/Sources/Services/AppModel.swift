@@ -215,6 +215,7 @@ final class AppModel {
         savePlace()
     }
     func skip() {
+        if !counted, heard > 0, heard < 30 { learn(Taste.skipped) }
         closeListen(skipped: true)
         clearRefusals()
         if queue.advance(automatic: false) != nil { startCurrent() } else if extendSet() { queue.advance(automatic: false); startCurrent() }
@@ -392,6 +393,7 @@ final class AppModel {
 
     private func songEnded() {
         clearRefusals()
+        if !counted, heard > 30 { learn(Taste.finished) }
         closeListen(skipped: false)
         if sleep == .endOfSong { wantsMusic = false; setSleep(nil); return say("Sleep timer finished") }
         if queue.advance(automatic: true) != nil { startCurrent(mixed: isMixing) }
@@ -537,12 +539,26 @@ final class AppModel {
         say("Rebuilt the rest of your set")
     }
 
+    /// Auto DJ learns from listening: finishing a song counts for its artist, skipping it early counts against.
+    private func learn(_ step: Double) {
+        guard let song = loaded.flatMap({ library.song($0) }) else { return }
+        library.data.taste.learn(song, by: step)
+        if step < 0 { dropDislikedPicks() }
+    }
+    private func dropDislikedPicks() {
+        let taste = library.data.taste
+        let bad = queue.upNext.filter { item in item.djSection == DJMix.mark && (library.song(item.songID).map { taste.score($0) <= Self.unwanted } ?? true) }
+        if !bad.isEmpty { queue.remove(Set(bad.map(\.id))) }
+    }
+    /// Auto DJ doesn't play new songs that score this low.
+    private static let unwanted = -0.25
+
     func teach(more: Bool) {
         guard let song = currentSong else { return }
         library.edit(song.id) { $0.taste = min(3, max(-3, $0.taste + (more ? 1 : -1))) }
         library.data.taste.learn(song, more: more)
         say(more ? "Auto DJ will play more like this" : "Auto DJ will play less like this")
-        if !more, dj == .running { skip() }
+        if !more, dj == .running || isMixing { dropDislikedPicks(); skip() }
     }
 
     /// Jumps to the first song of the next section.
@@ -684,13 +700,15 @@ final class AppModel {
     private func picks(_ mix: DJMix, new tracks: [ImportedTrack]) -> [QueueItem] {
         let have = Set(queue.items.map(\.songID)).union(library.data.history.prefix(20))
         let taste = library.data.taste
-        let new = library.songs(from: tracks).filter { !have.contains($0.id) && !$0.unplayable && taste.score($0) > -0.6 }.map(\.id)
+        let fresh = library.songs(from: tracks).filter { !have.contains($0.id) && !$0.unplayable && taste.score($0) > Self.unwanted }
+        let new = DJMix.ranked(fresh, taste: taste, using: &rng).map(\.id)
         var own: [String] = []
         if mix.source != .new || new.isEmpty {
             let section = DJSection(name: "", minutes: 40, energy: mix.energy == 0 ? (currentSong?.energy ?? 3) : mix.energy, genre: mix.genre, familiarity: 0.7)
             own = DJPlanner.plan(sections: [section], songs: library.librarySongs, avoiding: have, taste: taste, using: &rng).flatMap(\.items).map(\.songID)
         }
-        return DJMix.alternate(new, own).prefix(10).map { QueueItem(songID: $0, djSection: DJMix.mark) }
+        // A few at a time, so what it learns shows soon.
+        return DJMix.alternate(new, own).prefix(5).map { QueueItem(songID: $0, djSection: DJMix.mark) }
     }
     private func waitForSimilar() -> Bool {
         addSimilar()
