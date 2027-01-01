@@ -32,7 +32,7 @@ Songs from other services are matched to a YouTube video the first time they pla
 ## Limits
 
 - Music is meant to keep playing when the phone locks or you leave the app. YouTube normally keeps that for Premium members, so it could stop working at any time.
-- Auto DJ can leave a song early and skip intros, but it can't crossfade or beat-match. YouTube plays one video at a time and iPhones ignore its volume control.
+- The equalizer and crossfade need YouTube's plain video file, so songs play in standard quality while either is on. A song without one plays as usual. Auto DJ doesn't beat-match.
 - Mixdeck reads YouTube's public results page to search. It isn't an official interface, so searching can stop working when YouTube changes its site.
 
 ## Signing in

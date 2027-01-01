@@ -191,6 +191,34 @@ final class MixdeckUITests: XCTestCase {
         shot("34 Your Taste")
     }
 
+    func testEqualizerAndCrossfade() {
+        launch()
+        app.buttons["Settings"].firstMatch.tap()
+        let link = app.buttons["Equalizer and Crossfade"]
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        link.tap()
+        let equalizer = app.switches["equalizerSwitch"]
+        XCTAssertTrue(equalizer.waitForExistence(timeout: 5))
+        if equalizer.value as? String == "0" { equalizer.switches.firstMatch.tap() }
+        let menu = app.buttons["presetMenu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5), "Turning it on should show the bands")
+        menu.tap()
+        app.buttons["Rock"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["32 hertz"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.descendants(matching: .any)["32 hertz"].value as? String, "5 decibels")
+        let crossfade = app.switches["crossfadeSwitch"]
+        if !crossfade.isHittable { app.swipeUp() }
+        if crossfade.value as? String == "0" { crossfade.switches.firstMatch.tap() }
+        XCTAssertTrue(app.sliders.firstMatch.waitForExistence(timeout: 5))
+        shot("35 Equalizer and crossfade")
+        app.swipeDown()
+        app.buttons["Reset"].tap()
+        XCTAssertEqual(app.descendants(matching: .any)["32 hertz"].value as? String, "0 decibels")
+        equalizer.switches.firstMatch.tap()
+        if !crossfade.isHittable { app.swipeUp() }
+        crossfade.switches.firstMatch.tap()
+    }
+
     // MARK: Auto DJ
 
     func testAutoDJ() {

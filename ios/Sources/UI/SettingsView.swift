@@ -5,6 +5,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             AppearanceSettings()
+            Section { NavigationLink("Equalizer and Crossfade", value: AppModel.Route.sound) } header: { Text("Sound") }
             AccountSettings()
             BackupSettings()
             TasteSettings()

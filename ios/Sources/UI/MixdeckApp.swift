@@ -164,6 +164,7 @@ struct RouteView: View {
         case .genre(let name): GroupView(name: name, isArtist: false)
         case .forYou(let id): ForYouPage(id: id)
         case .taste: TastePage()
+        case .sound: SoundPage()
         case .settings: SettingsView()
         case .importStart: ImportView()
         case .importJob(let id): ImportReview(jobID: id)

@@ -658,12 +658,13 @@ private struct SongPanel: View {
 
 /// How fast the song plays.
 private struct SpeedPanel: View {
+    @Environment(AppModel.self) private var app
     @Environment(WebPlayer.self) private var player
     @Environment(Panels.self) private var panels
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Playback Speed").font(.headline)
+                Text("Speed and Sound").font(.headline)
                 Spacer(minLength: 0)
                 IconButton(title: "Close Options", symbol: "xmark") { panels.close() }.foregroundStyle(.secondary)
             }
@@ -676,6 +677,8 @@ private struct SpeedPanel: View {
                         panels.close()
                     }
                 }
+                Divider()
+                PanelRow(title: "Equalizer and Crossfade", symbol: "slider.vertical.3") { panels.close(); app.open(.sound) }
             }
             .padding(.vertical, Space.xs)
         }

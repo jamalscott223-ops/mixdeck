@@ -19,6 +19,31 @@ final class WebPlayer: NSObject {
     private(set) var rate = 1.0
     static let rates = [0.75, 1, 1.25, 1.5, 2]
 
+    /// The equalizer and crossfade the user chose.
+    var sound = SoundSettings() {
+        didSet {
+            guard sound != oldValue else { return }
+            soundFailures = 0
+            plainVideo = nil
+            if mode != wantedMode { reload() } else { sendBands() }
+        }
+    }
+    enum SoundState { case off, waiting, on, unavailable }
+    /// Whether the equalizer and crossfade really work on the song that is on.
+    private(set) var soundState = SoundState.off
+    /// How the page was built: the plain player, one with the equalizer, or two of those that can overlap.
+    private enum Mode: String { case plain, equalizer, overlap }
+    @ObservationIgnored private var mode = Mode.plain
+    /// A video that only plays without the equalizer.
+    @ObservationIgnored private var plainVideo: String?
+    @ObservationIgnored private var soundFailures = 0
+    private var wantedMode: Mode {
+        guard sound.isOn, soundFailures < 3, plainVideo == nil || plainVideo != videoID else { return .plain }
+        return sound.crossfade > 0 ? .overlap : .equalizer
+    }
+    /// Two songs can play over each other right now.
+    var canOverlap: Bool { ready && mode == .overlap && soundState == .on }
+
     @ObservationIgnored var onEnded: () -> Void = {}
     @ObservationIgnored var onStatus: () -> Void = {}
     /// Called when YouTube refuses the video. `permanent` means it will never play here.
@@ -50,7 +75,7 @@ final class WebPlayer: NSObject {
         super.init()
         config.userContentController.add(MessageRelay(self), name: "player")
         config.userContentController.add(RemoteRelay(self), name: "remote")
-        config.userContentController.addUserScript(WKUserScript(source: Self.remoteButtons, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        config.userContentController.add(SoundRelay(self), name: "sound")
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.isOpaque = false
@@ -64,7 +89,30 @@ final class WebPlayer: NSObject {
     private func loadPage() {
         ready = false
         pageFailed = false
-        webView.loadHTMLString(Self.page, baseURL: Self.base)
+        mode = wantedMode
+        soundState = mode == .plain ? (sound.isOn ? .unavailable : .off) : .waiting
+        let scripts = webView.configuration.userContentController
+        scripts.removeAllUserScripts()
+        for source in [Self.remoteButtons] + (mode == .plain ? [] : [SoundScript.source(for: Self.base)]) {
+            scripts.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        }
+        webView.loadHTMLString(Self.page.replacingOccurrences(of: "%MODE%", with: mode.rawValue), baseURL: Self.base)
+    }
+    /// Builds the page again and carries on at the same spot.
+    private func reload() {
+        if isPlaying { status = .loading; startWatchdog() }
+        loadPage()
+    }
+    /// The equalizer can't work on this video, so it plays as it always did.
+    private func playPlain() {
+        guard mode != .plain, let id = videoID else { return }
+        soundFailures += 1
+        plainVideo = id
+        reload()
+    }
+    private func sendBands() {
+        guard mode != .plain else { return }
+        script("equalize([\(sound.active.map { String($0) }.joined(separator: ","))],\(sound.headroom))")
     }
 
     fileprivate static func isSafe(_ id: String) -> Bool {
@@ -73,25 +121,41 @@ final class WebPlayer: NSObject {
 
     // MARK: Controls
 
-    func load(_ id: String, at start: Double = 0, autoplay: Bool = true, fadesIn: Bool = false) {
+    func load(_ id: String, at start: Double = 0, autoplay: Bool = true, fadesIn: Bool = false, overlap: Double = 0) {
         // The ID goes into a script, so nothing but YouTube's own characters may pass.
         guard Self.isSafe(id) else {
             videoID = nil
             status = .failed("This song’s YouTube link is damaged.")
             return
         }
-        if pageFailed { loadPage() }
+        let overlaps = overlap > 0 && autoplay && canOverlap
         videoID = id
+        prepared = nil
+        // Going back to the equalizer after a song without it waits until the app is open: a locked phone may not load a page.
+        let canRebuild = mode != .plain || UIApplication.shared.applicationState != .background
+        if pageFailed || (mode != wantedMode && canRebuild) { loadPage() }
         position = start
         duration = 0
         needsTap = false
         jump = nil
         status = autoplay ? .loading : .paused
-        run("\(autoplay ? "loadVideoById" : "cueVideoById")({videoId:'\(id)',startSeconds:\(start)})")
         isFading = false
-        script(fadesIn ? "ramp(20,100,3000)" : "full()")
+        if overlaps {
+            script("cross('\(id)',\(start),\(overlap))")
+        } else {
+            script("cut()")
+            run("\(autoplay ? "loadVideoById" : "cueVideoById")({videoId:'\(id)',startSeconds:\(start)})")
+            script(fadesIn ? "ramp(20,100,3000)" : "full()")
+        }
         if autoplay { startWatchdog(); holdPageAwake() } else { watchdog?.cancel() }
     }
+    /// Lets the second player look up the next song, so the overlap starts on time.
+    func getReady(_ id: String, at start: Double) {
+        guard canOverlap, Self.isSafe(id), prepared != id else { return }
+        prepared = id
+        script("prepare('\(id)',\(start))")
+    }
+    @ObservationIgnored private var prepared: String?
     /// Stops, with the reason nothing is playing.
     func fail(_ problem: String) { stop(); status = .failed(problem) }
     /// Shows a video without starting it, with the reason it isn't playing.
@@ -104,8 +168,9 @@ final class WebPlayer: NSObject {
         startWatchdog()
         holdPageAwake()
     }
-    func pause() { watchdog?.cancel(); run("pauseVideo()"); needsTap = false; if isPlaying { status = .paused } }
-    /// Turns the video down before the next one takes over. iOS may ignore a web page's volume, and then the song simply ends early.
+    func pause() { watchdog?.cancel(); script("cut()"); run("pauseVideo()"); needsTap = false; if isPlaying { status = .paused } }
+    /// Turns the video down before the next one takes over. iPhones ignore a web page's volume unless the equalizer's sound path
+    /// is on, and then the song simply ends early.
     func fadeOut(over seconds: Double) {
         guard !isFading else { return }
         isFading = true
@@ -127,7 +192,7 @@ final class WebPlayer: NSObject {
         run("setPlaybackRate(\(new))")
         onStatus()
     }
-    func stop() { watchdog?.cancel(); run("stopVideo()"); needsTap = false; videoID = nil; status = .idle; position = 0; duration = 0 }
+    func stop() { watchdog?.cancel(); script("cut()"); run("stopVideo()"); needsTap = false; videoID = nil; status = .idle; position = 0; duration = 0 }
 
     private func run(_ call: String) { script("p.\(call)") }
     private func script(_ text: String) {
@@ -151,6 +216,7 @@ final class WebPlayer: NSObject {
         watchdog = Task { [weak self] in
             try? await Task.sleep(for: .seconds(15))
             guard !Task.isCancelled, let self, self.status == .loading, !self.needsTap else { return }
+            if self.ready, self.mode != .plain { return self.playPlain() }
             if !self.ready { self.pageFailed = true }
             self.status = .failed("This is taking too long. Check your connection.")
             if let id = self.videoID { self.onRefused(id, false) }
@@ -166,6 +232,7 @@ final class WebPlayer: NSObject {
         switch body["event"] as? String {
         case "ready":
             ready = true
+            sendBands()
             if let id = videoID { load(id, at: position, autoplay: isPlaying) }
         case "offline":
             pageFailed = true
@@ -194,12 +261,24 @@ final class WebPlayer: NSObject {
             // 2: bad ID. 100: removed or private. 101 and 150: the owner blocks other apps, but YouTube also sends 150
             // when it wants to check that this isn't a bot, so one refusal doesn't prove anything about the video.
             let code = Int(value)
+            if mode != .plain, ![2, 100, 101, 150].contains(code) { return playPlain() }
             switch code {
             case 2, 100: status = .failed("This video was removed or is private.")
             case 101, 150: status = .failed("YouTube won’t play this video here.")
             default: status = .failed("YouTube couldn’t play this video (error \(code)).")
             }
             onRefused(id, [2, 100, 101, 150].contains(code))
+        default: break
+        }
+    }
+
+    /// News from the equalizer inside YouTube's player.
+    fileprivate func heard(_ news: String) {
+        guard mode != .plain else { return }
+        switch news {
+        case "on": soundState = .on; soundFailures = 0
+        case "plain": soundState = .unavailable
+        case "silent": if status == .playing { playPlain() }   // better the plain song than none
         default: break
         }
     }
@@ -214,24 +293,88 @@ final class WebPlayer: NSObject {
     }, true);
     """
 
-    private static let page = """
+    private static let page = #"""
     <!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-    <style>html,body{margin:0;height:100%;background:#000;overflow:hidden}#p,iframe{width:100%;height:100%;border:0;display:block}</style></head>
-    <body><div id="p"></div><script>
-    var p, say = function(event, value, duration) { webkit.messageHandlers.player.postMessage({event: event, value: value || 0, duration: duration || 0, video: current()}); };
+    <style>html,body{margin:0;height:100%;background:#000;overflow:hidden}body>*{position:absolute;inset:0;width:100%;height:100%;border:0;display:block}</style></head>
+    <body><script>
+    // p is the player being heard. With crossfade there is a second one, and they take turns.
+    var mode = '%MODE%', players = [], opened = 0, active = 0, p, going = null, prepared = '';
+    var say = function(event, value, duration) { webkit.messageHandlers.player.postMessage({event: event, value: value || 0, duration: duration || 0, video: current()}); };
     function current() { try { return (p.getVideoData() || {}).video_id || ''; } catch (e) { return ''; } }
+    // Web pages that process sound go quiet when the phone locks, unless they say that music is what they are for.
+    if (mode !== 'plain') try { navigator.audioSession.type = 'playback'; } catch (e) {}
     function onYouTubeIframeAPIReady() {
-      p = new YT.Player('p', {width: '100%', height: '100%', playerVars: {playsinline: 1, rel: 0, origin: location.origin}, events: {
-        onReady: function() { say('ready'); },
-        onStateChange: function(e) { say('state', e.data); tick(); },
-        onError: function(e) { say('error', e.data); },
-        onAutoplayBlocked: function() { say('blocked'); }
-      }});
+      for (var i = 0; i < (mode === 'overlap' ? 2 : 1); i++) add(i);
+      p = players[0];
+      front();
     }
+    function add(i) {
+      var spot = document.createElement('div');
+      spot.id = 'p' + i;
+      document.body.appendChild(spot);
+      players[i] = new YT.Player(spot.id, {width: '100%', height: '100%', playerVars: {playsinline: 1, rel: 0, origin: location.origin}, events: {
+        onReady: function() { if (++opened === players.length) say('ready'); },
+        onStateChange: function(e) {
+          if (i !== active) {
+            // Paused by the iPhone after all: then it goes on without sound of its own, which is allowed.
+            if (going && going.began && going.was === i && e.data === 2 && !going.muted) { going.muted = true; going.old.mute(); going.old.playVideo(); }
+            return;
+          }
+          if (going && !going.began && e.data === 1) overlap(); say('state', e.data); tick();
+        },
+        onError: function(e) { if (i === active) say('error', e.data); else prepared = ''; },
+        onAutoplayBlocked: function() { if (i === active) say('blocked'); }
+      }});
+      // iOS only lets the frame keep its sound on a locked phone if it has this. The app has no microphone access to give.
+      if (mode !== 'plain') { var frame = document.getElementById(spot.id); if (frame) frame.allow = (frame.allow ? frame.allow + '; ' : '') + 'autoplay; microphone'; }
+    }
+    function front() { players.forEach(function(one, i) { var frame = document.getElementById('p' + i); if (frame) { frame.style.zIndex = i === active ? 2 : 1; frame.style.pointerEvents = i === active ? 'auto' : 'none'; } }); }
+    function tell(i, order) { var frame = document.getElementById('p' + i); if (mode !== 'plain' && frame && frame.contentWindow) frame.contentWindow.postMessage({mixdeckSound: order}, '*'); }
+
+    function equalize(bands, room) { players.forEach(function(one, i) { tell(i, {bands: bands, room: room}); }); }
+    function prepare(id, at) {
+      if (players.length < 2 || going) return;
+      prepared = id + '@' + at;
+      players[1 - active].cueVideoById({videoId: id, startSeconds: at});
+    }
+    // The next song starts in the other player without sound. Once it runs, both are heard while one turns into the other.
+    function cross(id, at, seconds) {
+      cut();
+      going = {old: p, was: active, seconds: seconds, began: false};
+      active = 1 - active;
+      p = players[active];
+      front();
+      tell(active, {fade: [0, 0, 0]});
+      p.mute();
+      if (prepared === id + '@' + at) p.playVideo(); else p.loadVideoById({videoId: id, startSeconds: at});
+      prepared = '';
+    }
+    function overlap() {
+      going.began = true;
+      // The new song started muted, because an iPhone pauses the old one when another starts with sound.
+      p.unMute();
+      tell(active, {fade: [0, 1, going.seconds]});
+      tell(going.was, {fade: [1, 0, going.seconds]});
+      going.timer = setTimeout(cut, going.seconds * 1000 + 300);
+    }
+    // Ends an overlap, finished or not, with only the new song left.
+    function cut() {
+      if (!going) return;
+      var done = going;
+      going = null;
+      clearTimeout(done.timer);
+      done.old.stopVideo();
+      done.old.unMute();
+      p.unMute();
+      tell(active, {fade: [null, 1, 0.1]});
+      setTimeout(function() { if (!going) tell(done.was, {fade: [1, 1, 0]}); }, 400);
+    }
+
     var fade;
-    function full() { clearInterval(fade); p.setVolume(100); }
+    function full() { clearInterval(fade); p.setVolume(100); tell(active, {fade: [1, 1, 0]}); }
     function ramp(from, to, ms) {
       clearInterval(fade);
+      if (mode !== 'plain') return tell(active, {fade: [from / 100, to / 100, ms / 1000]});
       var start = Date.now();
       p.setVolume(from);
       fade = setInterval(function() {
@@ -244,7 +387,7 @@ final class WebPlayer: NSObject {
     setInterval(function() { if (p && p.getPlayerState && p.getPlayerState() === 1) tick(); }, 500);
     var s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; s.onerror = function() { say('offline'); }; document.head.appendChild(s);
     </script></body></html>
-    """
+    """#
 }
 
 extension WebPlayer: WKNavigationDelegate, WKUIDelegate {
@@ -257,6 +400,8 @@ extension WebPlayer: WKNavigationDelegate, WKUIDelegate {
         if let url = action.request.url, url.scheme == "https" { UIApplication.shared.open(url) }
         return nil
     }
+    /// Mixdeck never records.
+    func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin, initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision { .deny }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard action.navigationType == .linkActivated, action.targetFrame?.isMainFrame == true, let url = action.request.url else { return .allow }
         _ = await UIApplication.shared.open(url)
@@ -284,6 +429,16 @@ private final class RemoteRelay: NSObject, WKScriptMessageHandler {
         case "back": owner?.onRemote(false)
         default: break
         }
+    }
+}
+
+/// Hears whether the equalizer works, from the scripts inside YouTube's frames.
+private final class SoundRelay: NSObject, WKScriptMessageHandler {
+    weak var owner: WebPlayer?
+    init(_ owner: WebPlayer) { self.owner = owner }
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard !message.frameInfo.isMainFrame, let news = message.body as? String else { return }
+        owner?.heard(news)
     }
 }
 

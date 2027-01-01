@@ -130,7 +130,7 @@ struct MixSettings: View {
                 } header: {
                     Text("Mixing")
                 } footer: {
-                    Text("Each song makes way a little early and the next starts right away. YouTube plays one song at a time, so two can’t play over each other, and iPhones usually don’t let apps fade it.")
+                    Text("Each song makes way a little early and the next starts right away. To let them play over each other, turn on Crossfade under Settings, Equalizer and Crossfade.")
                 }
             }
         }

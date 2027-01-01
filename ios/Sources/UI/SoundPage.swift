@@ -1,0 +1,150 @@
+import SwiftUI
+
+/// The equalizer and the crossfade.
+struct SoundPage: View {
+    @Environment(AppModel.self) private var app
+    @Environment(WebPlayer.self) private var player
+    @State private var names = false
+    @State private var name = ""
+
+    private func bind<T>(_ key: WritableKeyPath<SoundSettings, T>) -> Binding<T> {
+        Binding(get: { player.sound[keyPath: key] }, set: { new in change { $0[keyPath: key] = new } })
+    }
+    private func change(_ edit: (inout SoundSettings) -> Void) {
+        var new = player.sound
+        edit(&new)
+        player.sound = new
+        new.store()
+    }
+
+    var body: some View {
+        let sound = player.sound
+        Form {
+            Section {
+                Toggle("Equalizer", isOn: bind(\.isEqualizerOn)).accessibilityIdentifier("equalizerSwitch")
+                if sound.isEqualizerOn { equalizer(sound) }
+            } footer: {
+                if sound.isEqualizerOn { Text("Up makes that part of the sound stronger, from deep bass on the left to treble on the right.") }
+            }
+            Section {
+                Toggle("Crossfade", isOn: Binding(get: { sound.crossfade > 0 }, set: { on in change { $0.crossfade = on ? 6 : 0 } }))
+                    .accessibilityIdentifier("crossfadeSwitch")
+                if sound.crossfade > 0 {
+                    VStack(alignment: .leading, spacing: Space.s) {
+                        Text("\(sound.crossfade) seconds").font(.subheadline).foregroundStyle(.secondary).monospacedDigit().accessibilityHidden(true)
+                        Slider(value: Binding(get: { Double(sound.crossfade) }, set: { new in change { $0.crossfade = Int(new.rounded()) } }),
+                               in: 1...Double(SoundSettings.longest), step: 1) { Text("Crossfade length") }
+                            .accessibilityValue("\(sound.crossfade) seconds")
+                    }
+                }
+            } footer: {
+                Text("The end of one song plays over the start of the next. Works with and without Auto DJ, for songs longer than a minute and a half.")
+            }
+            if sound.isOn {
+                Section {
+                    LabeledContent("This song", value: status)
+                } footer: {
+                    Text("While either one is on, songs play in YouTube’s standard quality. A song that can’t be changed plays as usual. Turning them on or off loads the song again.")
+                }
+            }
+        }
+        .navigationTitle("Equalizer and Crossfade")
+        .navigationBarTitleDisplayMode(.inline)
+        .alert("Save Preset", isPresented: $names) {
+            TextField("Name", text: $name)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") { save() }
+        }
+    }
+
+    private var status: String {
+        switch player.soundState {
+        case .on: "Working"
+        case .unavailable: "Plays as usual"
+        case .off, .waiting: player.isPlaying ? "Getting ready" : "Ready when it plays"
+        }
+    }
+
+    private func save() {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        if SoundSettings.presets.contains(where: { $0.name.lowercased() == name.lowercased() }) { return app.say("That name is taken") }
+        change { $0.save(as: name) }
+    }
+
+    @ViewBuilder private func equalizer(_ sound: SoundSettings) -> some View {
+        Menu {
+            ForEach(SoundSettings.presets) { preset in Button(preset.name) { change { $0.bands = preset.bands } } }
+            if !sound.saved.isEmpty {
+                Section("Yours") { ForEach(sound.saved) { preset in Button(preset.name) { change { $0.bands = preset.bands } } } }
+                Menu("Delete Preset") {
+                    ForEach(sound.saved) { preset in Button(preset.name, role: .destructive) { change { $0.saved.removeAll { $0.name == preset.name } } } }
+                }
+            }
+        } label: {
+            LabeledContent("Preset") {
+                HStack(spacing: Space.xs) { Text(sound.presetName); Image(systemName: "chevron.up.chevron.down").font(.caption).accessibilityHidden(true) }
+            }
+            .contentShape(.rect)
+        }
+        .foregroundStyle(Color.primary)
+        .accessibilityIdentifier("presetMenu")
+        HStack(spacing: 0) {
+            ForEach(SoundSettings.frequencies.indices, id: \.self) { i in
+                BandSlider(hertz: SoundSettings.frequencies[i], gain: Binding(get: { player.sound.bands[i] }, set: { new in change { $0.bands[i] = new } }))
+            }
+        }
+        .frame(height: 210)
+        .dynamicTypeSize(...DynamicTypeSize.large)
+        HStack {
+            Button("Save Preset") { name = ""; names = true }.disabled(sound.presetName != "Custom")
+            Spacer()
+            Button("Reset") { change { $0.bands = SoundSettings.flat } }.disabled(sound.bands == SoundSettings.flat)
+        }
+        .buttonStyle(.borderless)
+    }
+}
+
+/// One upright slider of the equalizer.
+private struct BandSlider: View {
+    let hertz: Int
+    @Binding var gain: Double
+    private static let knob = 22.0
+
+    private var label: String { hertz < 1000 ? "\(hertz)" : "\(hertz / 1000)K" }
+
+    var body: some View {
+        VStack(spacing: Space.s) {
+            Text(gain == 0 ? "0" : gain.formatted(.number.sign(strategy: .always()).precision(.fractionLength(0))))
+                .font(.caption2).monospacedDigit().foregroundStyle(.secondary)
+            GeometryReader { box in
+                let travel = max(1, box.size.height - Self.knob)
+                let top = (1 - (gain + 12) / 24) * travel
+                ZStack(alignment: .top) {
+                    Capsule().fill(Color(uiColor: .tertiarySystemFill)).frame(width: 4)
+                    Capsule().fill(.accent).frame(width: 4, height: abs(top - travel / 2)).offset(y: min(top, travel / 2) + Self.knob / 2)
+                    Circle().fill(.white).shadow(color: .black.opacity(0.3), radius: 2, y: 1).frame(width: Self.knob, height: Self.knob).offset(y: top)
+                }
+                .frame(maxWidth: .infinity)
+                .contentShape(.rect)
+                .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+                    let new = ((1 - (drag.location.y - Self.knob / 2) / travel) * 24 - 12).rounded()
+                    let kept = min(12, max(-12, new))
+                    if kept != gain { gain = kept }
+                })
+            }
+            Text(label).font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(hertz < 1000 ? "\(hertz) hertz" : "\(hertz / 1000) kilohertz")
+        .accessibilityValue("\(Int(gain)) decibels")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: gain = min(12, gain + 1)
+            case .decrement: gain = max(-12, gain - 1)
+            @unknown default: break
+            }
+        }
+    }
+}

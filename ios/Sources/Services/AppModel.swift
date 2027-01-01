@@ -13,7 +13,7 @@ final class AppModel {
     /// Every screen that can be pushed, from any tab.
     enum Route: Hashable {
         case playlist(UUID), smart(UUID), editSmart(UUID), songs, liked, history, stats, settings
-        case artists, artist(String), genre(String), forYou(String), taste
+        case artists, artist(String), genre(String), forYou(String), taste, sound
         case importStart, importJob(UUID), importRow(job: UUID, row: UUID)
         case mixes, sections, section(UUID), addToPlan(UUID), addToPlaylist(UUID), song(String)
         /// An album, playlist or artist found by a search or in the charts.
@@ -121,6 +121,7 @@ final class AppModel {
     init(library: Library, player: WebPlayer) {
         self.library = library
         self.player = player
+        player.sound = SoundSettings.load()
         player.onEnded = { [weak self] in self?.songEnded() }
         player.onRefused = { [weak self] id, permanent in self?.refused(id, permanent) }
         player.onDuration = { [weak self] _, seconds in
@@ -289,7 +290,7 @@ final class AppModel {
     }
 
     /// `mixed` is true when Auto DJ goes from one song into the next.
-    private func startCurrent(mixed: Bool = false) {
+    private func startCurrent(mixed: Bool = false, overlap: Double = 0) {
         stopFinding()
         guard let song = currentSong else { return player.stop() }
         counted = false
@@ -302,13 +303,15 @@ final class AppModel {
         if song.unplayable { return advanceAfterFailure(song) }
         if let video = song.videoID {
             loaded = song.id
-            let isLong = (song.duration ?? 0) > 90
-            player.load(video, at: mixed && isLong ? Double(mix.intro) : 0, fadesIn: mixed && mix.blend > 0)
+            player.load(video, at: mixed ? intro(of: song) : 0, fadesIn: mixed && mix.blend > 0, overlap: overlap)
         } else { find(song) }
         stayAwake()
         updateLockScreen()
         extendIfRunningLow()
     }
+
+    /// Where Auto DJ starts a song.
+    private func intro(of song: Song) -> Double { isMixing && (song.duration ?? 0) > 90 ? Double(mix.intro) : 0 }
 
     // MARK: Finding videos
 
@@ -439,12 +442,12 @@ final class AppModel {
         if !new.songs.isEmpty || !new.albums.isEmpty { charts = new }
     }
 
-    private func songEnded() {
+    private func songEnded(overlap: Double = 0) {
         clearRefusals()
         if !counted, heard > 30 { learn(Taste.finished) }
         closeListen(skipped: false)
         if sleep == .endOfSong { wantsMusic = false; setSleep(nil); return say("Sleep timer finished") }
-        if queue.advance(automatic: true) != nil { startCurrent(mixed: isMixing) }
+        if queue.advance(automatic: true) != nil { startCurrent(mixed: isMixing, overlap: overlap) }
         else if extendSet(), queue.advance(automatic: true) != nil { startCurrent() }
         else { _ = waitForSimilar() }
     }
@@ -788,13 +791,21 @@ final class AppModel {
         addSimilar()
     }
 
-    /// Leaves a song a little early, as a DJ would. Only when the next one can start right away.
+    /// Leaves a song a little early: for the crossfade, or as a DJ would. Only when the next one can start right away.
     private func blend(at now: Double) {
-        let early = Double(mix.blend), left = player.duration - now
-        guard isMixing, early > 0, player.status == .playing, player.duration > 90, left > 0, left <= early + 4,
-              queue.repeatMode != .one, sleep != .endOfSong,
-              let next = queue.upNext.first.flatMap({ library.song($0.songID) }), next.videoID != nil, !next.unplayable else { return player.stopFading() }
-        if left <= early { songEnded() } else { player.fadeOut(over: left - early) }
+        let crossfade = player.canOverlap ? Double(player.sound.crossfade) : 0
+        // Seconds of the song, which pass faster or slower when the speed isn't normal.
+        let early = max(isMixing ? Double(mix.blend) : 0, crossfade * player.rate), left = player.duration - now
+        guard player.status == .playing, queue.repeatMode != .one, sleep != .endOfSong,
+              let next = queue.upNext.first.flatMap({ library.song($0.songID) }), let video = next.videoID, !next.unplayable else { return player.stopFading() }
+        switch Handover.at(left: left, duration: player.duration, early: early) {
+        case .stay: player.stopFading()
+        case .go: songEnded(overlap: crossfade)
+        case .getReady:
+            if crossfade > 0 { player.getReady(video, at: intro(of: next)) }
+            else if left <= early + 4 { player.fadeOut(over: left - early) }
+            else { player.stopFading() }
+        }
     }
 
     /// Adds a few songs that fit behind the last one in the queue, while Auto DJ is mixing.
