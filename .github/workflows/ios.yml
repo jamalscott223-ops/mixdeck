@@ -152,8 +152,11 @@ jobs:
           ls -la ../probe
           python3 ../probe/server.py & sleep 2
           curl -s -o /dev/null -w '::notice::PROBE clip %{http_code} %{size_download}\n' http://localhost:8099/a.mp4
-          perl -e 'alarm 600; exec @ARGV' xcodebuild test-without-building -project Mixdeck.xcodeproj -scheme Mixdeck -only-testing:MixdeckTests/ProbeTests \
-            -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$RUNNER_TEMP/test-build" -parallel-testing-enabled NO > probe.log 2>&1 || true
+          for t in testPlain testSound; do
+            perl -e 'alarm 420; exec @ARGV' xcodebuild test-without-building -project Mixdeck.xcodeproj -scheme Mixdeck -only-testing:MixdeckTests/ProbeTests/$t \
+              -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$RUNNER_TEMP/test-build" -parallel-testing-enabled NO >> probe.log 2>&1 || true
+            xcrun simctl terminate "$UDID" com.jamalscott.mixdeck 2>/dev/null || true
+          done
           cp probe.log "$RUNNER_TEMP/probe.log"
           python3 - <<'PY'
           import re,os

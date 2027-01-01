@@ -24,31 +24,37 @@ final class ProbeTests: XCTestCase {
         do { out = String(describing: try await web.callAsyncJavaScript("return JSON.stringify(await (async()=>{\(text)})())", contentWorld: .page) ?? "nil") } catch { out = "ERROR \(error)" }
         print("PROBE \(name): \(out)")
     }
-    func testProbe() async throws {
+    /// Gives up after a while, because a frozen page never answers.
+    private func ask(_ web: WKWebView, _ name: String, _ text: String, wait: Double = 12) async {
+        let t0 = Date()
+        let done = XCTestExpectation()
+        Task { await js(web, name, text); done.fulfill() }
+        let result = await XCTWaiter.fulfillment(of: [done], timeout: wait)
+        if result != .completed { print("PROBE \(name): NO ANSWER after \(Int(Date().timeIntervalSince(t0))) s") }
+    }
+    private func away(_ name: String, wire: String, overlap: Bool) async throws {
         KeepAwake.prepare()
-        let one = try await view()
-        await js(one, "mms", "return await run('A','return [had,typeof ManagedMediaSource]')")
-        await js(one, "session", "navigator.audioSession.type='playback';return [navigator.audioSession.type,await run('A','return navigator.audioSession.type'),await run('B','return navigator.audioSession.type')]")
-        let set = "v.src='http://localhost:8099/%.mp4';wire();"
-        await js(one, "A alone", "await run('A',`\(set.replacingOccurrences(of: "%", with: "a"))await v.play()`);await nap(3);return await run('A','return st()')")
-        await js(one, "A gain .1", "return await run('A','g.gain.value=.1;return g.gain.value')")
-        let b = "v.src='http://localhost:8099/b.mp4';wire();v.muted=true;await v.play()"
-        await js(one, "1 B starts muted", "await run('B',`\(b)`);await nap(3);return [await run('A','return st()'),await run('B','return st()')]")
-        await js(one, "2 B unmuted, A never muted", "await run('B','v.muted=false');await nap(3);return [await run('A','return st()'),await run('B','return st()')]")
-        await js(one, "3 A muted", "await run('A','v.muted=true');await nap(2);return [await run('A','return st()'),await run('B','return st()')]")
-        await js(one, "4 A paused, then started muted", "await run('A','v.pause()');await nap(1);await run('A','await v.play()');await nap(2);return [await run('A','return st()'),await run('B','return st()')]")
-        await js(one, "5 A unmuted", "await run('A','v.muted=false');await nap(2);return [await run('A','return st()'),await run('B','return st()')]")
+        let web = try await view()
+        let st = "({t:+v.currentTime.toFixed(1),p:v.paused,m:v.muted,ctx:ctx&&ctx.state,l4:an&&lev(440),l8:an&&lev(880),h:document.hidden})"
+        await ask(web, "\(name) start", "navigator.audioSession.type='\(wire.isEmpty ? "auto" : "playback")';await run('A',`v.src='http://localhost:8099/a.mp4';\(wire)await v.play()`);await nap(2);return await run('A','return \(st)')", wait: 40)
         let awake = KeepAwake(); awake.start()
-        await js(one, "6 B stopped", "await run('B','v.pause();v.currentTime=0;v.muted=true');return 1")
         UIApplication.shared.perform(Selector(("suspend")))
-        try? await Task.sleep(for: .seconds(4))
-        await js(one, "7 away", "return [document.hidden,await run('A','return st()')]")
-        await js(one, "8 away, A play", "await run('A','await v.play()');await nap(4);return [await run('A','return st()'),await run('B','return st()')]")
-        await js(one, "9 away, B starts muted", "await run('B','await v.play()');await nap(3);return [await run('A','return st()'),await run('B','return st()')]")
-        await js(one, "10 away, B unmuted", "await run('B','v.muted=false');await nap(3);return [await run('A','return st()'),await run('B','return st()')]")
-        await js(one, "11 away, A stops", "await run('A','v.pause()');await nap(5);return [await run('A','return st()'),await run('B','return st()')]")
-        try? await Task.sleep(for: .seconds(40))
-        await js(one, "12 away, 40 s later", "return [document.hidden,await run('B','return st()')]")
+        for _ in 0..<60 where UIApplication.shared.applicationState != .background { try await Task.sleep(for: .seconds(0.5)) }
+        print("PROBE \(name) state \(UIApplication.shared.applicationState.rawValue)")
+        // What the app does: start the song again a few times, because iOS pauses it on the way out.
+        for i in 0..<8 {
+            try await Task.sleep(for: .seconds(1))
+            await ask(web, "\(name) away \(i)", "return await run('A','var b=\(st);if(v.paused)v.play().catch(e=>log.push(String(e)));return [b,log]')", wait: 6)
+        }
+        if overlap {
+            await ask(web, "\(name) B starts muted", "await run('B',`v.src='http://localhost:8099/b.mp4';wire();v.muted=true;await v.play()`);await nap(2);return [await run('A','return \(st)'),await run('B','return \(st)')]")
+            await ask(web, "\(name) B unmuted", "await run('B','v.muted=false');await nap(2);return [await run('A','return \(st)'),await run('B','return \(st)')]")
+            await ask(web, "\(name) A stops", "await run('A','v.pause()');await nap(3);return await run('B','return \(st)')")
+        }
+        try await Task.sleep(for: .seconds(45))
+        await ask(web, "\(name) 45 s later", "return [await run('A','return \(st)'),await run('B','return \(st)')]")
         awake.stop()
     }
+    func testPlain() async throws { try await away("plain", wire: "", overlap: false) }
+    func testSound() async throws { try await away("sound", wire: "wire();", overlap: true) }
 }
