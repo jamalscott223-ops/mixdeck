@@ -60,9 +60,9 @@ struct SoundPage: View {
     private var status: String {
         if app.currentSong?.isOnSoundCloud == true { return "Off for SoundCloud" }
         switch player.soundState {
-        case .on: "Working"
-        case .unavailable: "Plays as usual"
-        case .off, .waiting: player.isPlaying ? "Getting ready" : "Ready when it plays"
+        case .on: return "Working"
+        case .unavailable: return "Plays as usual"
+        case .off, .waiting: return player.isPlaying ? "Getting ready" : "Ready when it plays"
         }
     }
 
