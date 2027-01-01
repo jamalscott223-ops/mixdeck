@@ -18,7 +18,7 @@ final class WebPlayer: NSObject {
     /// Whether the upload that is playing is something to watch. Unknown until its title or its picture tells.
     private(set) var picture = MusicVideo.Kind.unknown
     /// The song as iOS should show it outside the app.
-    @ObservationIgnored var card: SongCard? { didSet { if card != oldValue { sendCard() } } }
+    @ObservationIgnored var card: PlayingCard? { didSet { if card != oldValue { sendCard() } } }
 
     /// How fast songs play. Goes back to normal when the app is opened again.
     private(set) var rate = 1.0

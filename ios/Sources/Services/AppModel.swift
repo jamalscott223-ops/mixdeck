@@ -495,7 +495,7 @@ final class AppModel {
         if player.isPlaying || finding != nil, !awake.isOn, UIApplication.shared.applicationState == .background { enterBackground() }
     }
     private func updateLockScreen() {
-        player.card = currentSong.map { SongCard($0) }
+        player.card = currentSong.map { PlayingCard($0) }
         lockScreen.show(currentSong, position: player.position, duration: player.duration, isPlaying: player.isPlaying || finding != nil, rate: player.rate)
     }
 
