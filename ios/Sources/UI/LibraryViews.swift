@@ -201,11 +201,13 @@ struct LibraryView: View {
             }
             .swipeActions(edge: .leading) {
                 Button("Queue", systemImage: "text.append") { app.addToQueue(p.songIDs) }.tint(.accent).disabled(p.songIDs.isEmpty)
+                Button("Play Next", systemImage: "text.insert") { app.playNext(p.songIDs) }.tint(.gray).disabled(p.songIDs.isEmpty)
                 Button(p.isPinned ? "Unpin" : "Pin", systemImage: p.isPinned ? "pin.slash" : "pin") { library.editPlaylist(p.id) { $0.isPinned.toggle() } }.tint(.dj)
             }
             .contextMenu {
                 Button("Play", systemImage: "play") { app.play(p.songIDs) }.disabled(p.songIDs.isEmpty)
                 Button("Shuffle", systemImage: "shuffle") { app.play(p.songIDs, shuffled: true) }.disabled(p.songIDs.isEmpty)
+                Button("Play Next", systemImage: "text.insert") { app.playNext(p.songIDs) }.disabled(p.songIDs.isEmpty)
                 Button("Add to Queue", systemImage: "text.append") { app.addToQueue(p.songIDs) }.disabled(p.songIDs.isEmpty)
                 Button("Rename", systemImage: "pencil") { rename(p) }
                 PlaylistTools(playlist: p, prompt: $prompt)
@@ -441,11 +443,10 @@ struct SongsView: View {
                 ForEach(library.data.playlists) { p in
                     Button(p.name) { library.save(picked); library.add(picked, to: p.id); app.say("Added to \(p.name)"); finish() }
                 }
-            } label: { Label("Playlist", systemImage: "music.note.list").controlTarget() }
-            Spacer()
-            Button { app.addToQueue(picked); finish() } label: { Label("Queue", systemImage: "text.append").controlTarget() }
-            Spacer()
-            Button(role: .destructive) { askToRemove(Set(picked)) } label: { Label(removeWord, systemImage: "trash").controlTarget() }
+            } label: { BarLabel(title: "Playlist", symbol: "music.note.list") }
+            Button { app.playNext(picked); finish() } label: { BarLabel(title: "Play Next", symbol: "text.insert") }
+            Button { app.addToQueue(picked); finish() } label: { BarLabel(title: "Queue", symbol: "text.append") }
+            Button(role: .destructive) { askToRemove(Set(picked)) } label: { BarLabel(title: removeWord, symbol: "trash") }
         }
         .disabled(selection.isEmpty)
         .padding(.horizontal, 20).padding(.vertical, 6)

@@ -19,7 +19,7 @@ final class MixdeckUITests: XCTestCase {
     // MARK: Helpers
 
     private func launch(_ extra: [String] = []) {
-        app.launchArguments = ["-demo", "-sound", "off"] + extra   // every test starts without the equalizer
+        app.launchArguments = ["-demo", "-sound", "off", "-mainColor", "orange"] + extra   // every test starts without the equalizer, in orange
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 20), "The app didn’t open")
     }
@@ -129,6 +129,11 @@ final class MixdeckUITests: XCTestCase {
         XCTAssertTrue(app.segmentedControls.buttons["Light"].isSelected)
         shot("22 Settings light")
         app.segmentedControls.buttons["Dark"].tap()
+        XCTAssertTrue(app.buttons["Orange"].isSelected, "Mixdeck starts out orange")
+        app.buttons["Blue"].tap()
+        XCTAssertTrue(app.buttons["Blue"].isSelected)
+        XCTAssertFalse(app.buttons["Orange"].isSelected)
+        shot("22b Settings blue")
         app.navigationBars.buttons.firstMatch.tap()
 
         app.buttons["Import Playlist"].firstMatch.tap()
@@ -156,6 +161,13 @@ final class MixdeckUITests: XCTestCase {
         app.segmentedControls.buttons["Queue"].tap()
         XCTAssertTrue(labelled("CONTAINS", "On & On").waitForExistence(timeout: 5), "The queue should list the next song")
         shot("09 Queue")
+        XCTAssertTrue(app.buttons["Add Songs"].firstMatch.exists)
+        // The second song, because the first is used for a mix below.
+        let remove = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Remove ' AND label ENDSWITH ' from the queue'"))
+        XCTAssertGreaterThan(remove.count, 1, "Each song in the queue should have a remove button")
+        let name = remove.element(boundBy: 1).label
+        app.buttons[name].firstMatch.tap()
+        XCTAssertTrue(app.buttons[name].waitForNonExistence(timeout: 10), "The song should leave the queue")
         app.buttons["Queue options"].firstMatch.tap()
         let save = app.buttons["Save as Playlist"].firstMatch
         XCTAssertTrue(save.waitForExistence(timeout: 20), "The queue's menu should open")

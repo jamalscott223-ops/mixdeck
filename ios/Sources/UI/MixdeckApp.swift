@@ -13,7 +13,6 @@ struct MixdeckApp: App {
                 .environment(app)
                 .environment(app.library)
                 .environment(app.player)
-                .tint(.accent)
                 .preferredColorScheme(appearance.scheme)
                 .onOpenURL { url in
                     guard url.host == "import", let link = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "url" })?.value else { return }
@@ -130,6 +129,7 @@ struct RootView: View {
         }
         .environment(placement)
         .environment(panels)
+        .tint(.accent)   // here rather than on the scene, so a new colour shows at once
     }
 
     private func tab<Content: View>(_ id: AppModel.Tab, _ title: String, _ symbol: String, @ViewBuilder content: @escaping () -> Content) -> some View {
@@ -174,6 +174,7 @@ struct RouteView: View {
         case .section(let id): SectionEditor(id: id)
         case .addToPlan(let id): SongPicker(title: "Add to Set") { app, songs in app.addToPlan(songs, block: id) }
         case .addToPlaylist(let id): SongPicker(title: "Add Songs") { app, songs in app.library.add(songs, to: id) }
+        case .addToQueue: SongPicker(title: "Add to Queue") { app, songs in app.addToQueue(songs) }
         case .song(let id): SongDetails(id: id)
         case .youtube(let words): YouTubePage(words: words)
         case .found(let list): FoundListPage(item: list)

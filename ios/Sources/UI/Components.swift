@@ -3,8 +3,8 @@ import SwiftUI
 // MARK: - Look
 
 extension ShapeStyle where Self == Color {
-    /// Orange deck: the main action colour. Dark enough for text on white, and amber on black.
-    static var accent: Color { Color.deck(light: 0xB34700, dark: 0xFF9A1F) }
+    /// The main action colour, orange unless the user chose another. Dark enough for text on white, and bright on black.
+    static var accent: Color { Theme.shared.accent }
     /// Blue deck: anything Auto DJ does.
     static var dj: Color { Color.deck(light: 0x086E88, dark: 0x45C6E3) }
     /// The fill behind cards and grey buttons.
@@ -218,6 +218,20 @@ struct IconButton: View {
     }
 }
 
+/// An icon over its name, so four of them fit in the bar below a selection.
+struct BarLabel: View {
+    let title: String
+    let symbol: String
+    var body: some View {
+        VStack(spacing: 2) {
+            Image(systemName: symbol).frame(minHeight: 24).accessibilityHidden(true)
+            Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .contentShape(.rect)
+    }
+}
+
 /// True while an item is set, for alerts about that item.
 func isPresent<T>(_ item: Binding<T?>) -> Binding<Bool> {
     Binding(get: { item.wrappedValue != nil }, set: { if !$0 { item.wrappedValue = nil } })
@@ -269,7 +283,7 @@ struct PlayButton: View {
     }
 }
 
-/// Large primary button. Black text on the bright dark-mode orange, white on the deep light-mode one.
+/// Large primary button. Black text on the bright dark-mode colour, white on the deep light-mode one.
 struct BigButtonStyle: ButtonStyle {
     var color: Color = .accent
     @Environment(\.colorScheme) private var scheme
@@ -316,6 +330,8 @@ struct SongRow: View {
     let song: Song
     var note: String?
     var playlist: UUID?
+    /// This row's place in the queue, which shows a button that takes it out.
+    var queued: UUID?
     let play: () -> Void
     @Environment(AppModel.self) private var app
     @Environment(Panels.self) private var panels
@@ -325,7 +341,7 @@ struct SongRow: View {
     private var isFinding: Bool { app.finding == song.id }
     /// Large text needs the whole width for the title.
     private var length: String? {
-        guard !typeSize.isAccessibilitySize, !song.unplayable, let seconds = song.duration, seconds > 0 else { return nil }
+        guard queued == nil, !typeSize.isAccessibilitySize, !song.unplayable, let seconds = song.duration, seconds > 0 else { return nil }
         return clock(seconds)
     }
 
@@ -353,12 +369,22 @@ struct SongRow: View {
             Button { panels.show(.song(song, playlist: playlist)) } label: { Image(systemName: "ellipsis").foregroundStyle(.secondary).controlTarget() }
                 .buttonStyle(.borderless)
                 .accessibilityLabel("More for \(song.title)")
+            if let queued { removeButton(queued) }
         }
         .opacity(song.unplayable ? 0.55 : 1)
         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 8))
         .swipeActions(edge: .leading) {
             Button("Queue", systemImage: "text.append") { SongActions(song: song, app: app).addToQueue() }.tint(.accent)
+            Button("Play Next", systemImage: "text.insert") { SongActions(song: song, app: app).playNext() }.tint(.gray)
         }
+    }
+
+    private func removeButton(_ id: UUID) -> some View {
+        Button { withAnimation { app.changeQueue("Removed from the queue") { $0.remove([id]) } } } label: {
+            Image(systemName: "xmark").font(.footnote.weight(.semibold)).foregroundStyle(.secondary).controlTarget()
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("Remove \(song.title) from the queue")
     }
 
     private var detail: String {

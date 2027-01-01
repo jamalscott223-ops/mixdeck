@@ -50,6 +50,7 @@ private struct AppearanceSettings: View {
                 ForEach(Appearance.allCases) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented)
+            MainColorRows()
         } header: { Text("Appearance") } footer: {
             Text("Mixdeck starts out dark. Automatic follows your iPhone’s light or dark setting.")
         }

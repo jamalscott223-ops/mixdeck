@@ -15,7 +15,7 @@ final class AppModel {
         case playlist(UUID), smart(UUID), editSmart(UUID), songs, liked, history, stats, settings
         case artists, artist(String), genre(String), forYou(String), taste, sound
         case importStart, importJob(UUID), importRow(job: UUID, row: UUID)
-        case mixes, sections, section(UUID), addToPlan(UUID), addToPlaylist(UUID), song(String)
+        case mixes, sections, section(UUID), addToPlan(UUID), addToPlaylist(UUID), addToQueue, song(String)
         /// An album, playlist or artist found by a search or in the charts.
         case found(FoundList)
         /// YouTube's own search page.
@@ -235,8 +235,26 @@ final class AppModel {
     }
     func play(_ song: Song) { play([song.id]) }
 
-    func playNext(_ ids: [String]) { let idle = queue.current == nil; queue.playNext(ids); say("Playing next"); if idle { startCurrent() } }
-    func addToQueue(_ ids: [String]) { let idle = queue.current == nil; queue.append(songIDs: ids); say("Added to queue"); if idle { startCurrent() } }
+    func playNext(_ ids: [String]) {
+        add(ids, ids.count == 1 ? "Playing next" : "Playing \(countOfSongs(ids.count)) next") { $0.insertNext($1) }
+    }
+    func addToQueue(_ ids: [String]) {
+        add(ids, ids.count == 1 ? "Added to queue" : "Added \(countOfSongs(ids.count)) to queue") { $0.enqueue($1) }
+    }
+    private func add(_ ids: [String], _ message: String, _ change: (inout PlayQueue, [QueueItem]) -> Void) {
+        guard !ids.isEmpty else { return }
+        let idle = queue.current == nil, new = ids.map { QueueItem(songID: $0) }
+        var changed = queue
+        change(&changed, new)
+        queue = changed
+        if idle {
+            say(message)
+            startCurrent()
+        } else {
+            let added = Set(new.map(\.id))
+            say(message) { [weak self] in self?.queue.remove(added) }
+        }
+    }
 
     func togglePlay() {
         if player.isPlaying || finding != nil { pause() }

@@ -18,6 +18,8 @@ struct PlaylistView: View {
     @Environment(Library.self) private var library
     @Environment(\.dismiss) private var dismiss
     @State private var editing = EditMode.inactive
+    /// The entries picked while editing.
+    @State private var selection = Set<String>()
     @State private var sort = SongSort.standard
     @State private var naming = false
     @State private var name = ""
@@ -56,12 +58,12 @@ struct PlaylistView: View {
 
     private func content(_ p: Playlist) -> some View {
         let list = entries(p), shown = matching(list)
-        return List {
+        return List(selection: $selection) {
             if query.isEmpty {
-                PlaylistHeader(playlist: p).listRowSeparator(.hidden)
-                unfinished
+                PlaylistHeader(playlist: p).listRowSeparator(.hidden).selectionDisabled()
+                unfinished.selectionDisabled()
                 if list.isEmpty { empty.listRowSeparator(.hidden) }
-                else if !editing.isEditing { PlayShuffle(ids: list.map(\.songID)).listRowSeparator(.hidden) }
+                else if !editing.isEditing { PlayShuffle(ids: list.map(\.songID)).listRowSeparator(.hidden).selectionDisabled() }
             } else if shown.isEmpty {
                 ContentUnavailableView.search(text: text).listRowSeparator(.hidden)
             }
@@ -73,6 +75,7 @@ struct PlaylistView: View {
         .navigationTitle(p.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar(p) }
+        .safeAreaInset(edge: .bottom, spacing: 0) { if editing.isEditing { actions(shown) } }
         .modifier(PlaylistPrompts(prompt: $prompt))
         .alert("Rename Playlist", isPresented: $naming) {
             TextField("Name", text: $name)
@@ -108,10 +111,33 @@ struct PlaylistView: View {
                 Button("Remove", systemImage: "minus.circle") { remove([entry.position]) }.tint(.red)
             }
             .moveDisabled(!canMove)
+            .tag(entry.id)
         }
         .onMove { source, destination in if canMove { move(from: source, to: destination) } }
-        .onDelete { offsets in remove(Set(offsets.map { shown[$0].position })) }
     }
+
+    /// What can be done with the picked songs, in the order on screen.
+    private func actions(_ shown: [Entry]) -> some View {
+        let picked = shown.filter { selection.contains($0.id) }
+        return HStack {
+            Button { app.playNext(picked.map(\.songID)); finish() } label: { BarLabel(title: "Play Next", symbol: "text.insert") }
+            Button { app.addToQueue(picked.map(\.songID)); finish() } label: { BarLabel(title: "Queue", symbol: "text.append") }
+            Button(role: .destructive) { remove(Set(picked.map(\.position))); finish() } label: { BarLabel(title: "Remove", symbol: "minus.circle") }
+        }
+        .disabled(picked.isEmpty)
+        .padding(.horizontal, Space.margin).padding(.vertical, 6)
+        .background(.bar)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
+    private func edit() {
+        selection = []
+        withAnimation { editing = .active }
+    }
+    private func finish() {
+        selection = []
+        withAnimation { editing = .inactive }
+    }
+
     private func move(from source: IndexSet, to destination: Int) {
         library.editPlaylist(id) { $0.songIDs.moveItems(from: source, to: destination) }
     }
@@ -135,7 +161,7 @@ struct PlaylistView: View {
 
     @ToolbarContentBuilder private func toolbar(_ p: Playlist) -> some ToolbarContent {
         if editing.isEditing {
-            ToolbarItem(placement: .confirmationAction) { Button("Done") { withAnimation { editing = .inactive } } }
+            ToolbarItem(placement: .confirmationAction) { Button("Done") { finish() } }
         } else {
             ToolbarItem(placement: .topBarTrailing) { Button("Add Songs", systemImage: "plus") { app.open(.addToPlaylist(id)) } }
             ToolbarItem(placement: .topBarTrailing) {
@@ -145,11 +171,13 @@ struct PlaylistView: View {
     }
 
     @ViewBuilder private func menu(_ p: Playlist) -> some View {
+        Button("Play Next", systemImage: "text.insert") { app.playNext(p.songIDs) }.disabled(p.songIDs.isEmpty)
         Button("Add to Queue", systemImage: "text.append") { app.addToQueue(p.songIDs) }.disabled(p.songIDs.isEmpty)
+        Button("Select Songs", systemImage: "checkmark.circle") { edit() }.disabled(p.songIDs.isEmpty)
         Button("Edit Songs", systemImage: "pencil") {
             sort = .standard   // songs are moved within the saved order
             text = ""
-            withAnimation { editing = .active }
+            edit()
         }
         .disabled(p.songIDs.isEmpty)
         SortMenu(sort: $sort, standard: "Playlist Order").pickerStyle(.menu)
@@ -230,6 +258,7 @@ struct SmartPlaylistView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("Edit Rules", systemImage: "slider.horizontal.3") { app.open(.editSmart(id)) }
+                    Button("Play Next", systemImage: "text.insert") { app.playNext(songs.map(\.id)) }.disabled(songs.isEmpty)
                     Button("Add to Queue", systemImage: "text.append") { app.addToQueue(songs.map(\.id)) }.disabled(songs.isEmpty)
                     Button("Save as Playlist", systemImage: "music.note.list") {
                         app.open(.playlist(library.createPlaylist(smart.name, songs: songs.map(\.id))))

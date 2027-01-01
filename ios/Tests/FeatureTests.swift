@@ -898,6 +898,7 @@ final class NewFeatureTests: XCTestCase {
         app.changeQueue("Cleared") { $0.clearUpNext() }
         XCTAssertTrue(app.queue.upNext.isEmpty)
         app.addToQueue(["s5"])
+        app.say("Something else")
         XCTAssertNil(app.undo, "A newer message replaces the offer")
         app.changeQueue("Cleared") { $0.clearUpNext() }
         app.undoLast()
@@ -906,6 +907,26 @@ final class NewFeatureTests: XCTestCase {
         app.shuffleQueue()
         app.undoLast()
         XCTAssertEqual(app.queue.items.map(\.songID), ["s0", "s1", "s2"])
+    }
+
+    func testAddedSongsCanBeTakenBack() {
+        let app = makeApp(songs: 6)
+        app.addToQueue(["s0", "s1"])
+        XCTAssertEqual(app.toast, "Added 2 songs to queue")
+        XCTAssertEqual(app.currentSong?.id, "s0")
+        XCTAssertNil(app.undo, "Adding started the music")
+        app.playNext(["s2"])
+        XCTAssertEqual(app.toast, "Playing next")
+        app.undoLast()
+        XCTAssertEqual(app.queue.items.map(\.songID), ["s0", "s1"])
+        app.addToQueue(["s1", "s3"])
+        app.undoLast()
+        XCTAssertEqual(app.queue.items.map(\.songID), ["s0", "s1"], "Only what was just added goes, not the same song queued before")
+        app.playNext(["s2", "s3"])
+        XCTAssertEqual(app.toast, "Playing 2 songs next")
+        XCTAssertEqual(app.queue.upNext.map(\.songID), ["s2", "s3", "s1"])
+        app.playNext([])
+        XCTAssertEqual(app.queue.upNext.count, 3)
     }
 
     func testPlaylistTools() throws {

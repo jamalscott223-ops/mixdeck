@@ -49,6 +49,29 @@ final class QueueTests: XCTestCase {
         XCTAssertEqual(q.items.map(\.songID), ["a", "b"])
     }
 
+    func testOwnSongsGoBeforeSuggestions() {
+        func pick(_ id: String) -> QueueItem { QueueItem(songID: id, djSection: DJMix.mark) }
+        var q = PlayQueue()
+        q.play(["a", "b"])
+        q.append([pick("x"), pick("y")])
+        q.enqueue([QueueItem(songID: "c"), QueueItem(songID: "d")])
+        q.enqueue([QueueItem(songID: "e")])
+        XCTAssertEqual(q.items.map(\.songID), ["a", "b", "c", "d", "e", "x", "y"])
+        XCTAssertEqual(q.current?.songID, "a")
+        // Never before the song that is on, even if Auto DJ chose that one too.
+        q.jump(to: q.items[5].id)
+        q.enqueue([QueueItem(songID: "f")])
+        XCTAssertEqual(q.upNext.map(\.songID), ["f", "y"])
+        // A planned set keeps its place.
+        q.play(["a"])
+        q.append([pick("x"), QueueItem(songID: "set", djSection: UUID())])
+        q.enqueue([QueueItem(songID: "g")])
+        XCTAssertEqual(q.items.map(\.songID), ["a", "x", "set", "g"])
+        var empty = PlayQueue()
+        empty.enqueue([QueueItem(songID: "a")])
+        XCTAssertEqual(empty.current?.songID, "a")
+    }
+
     func testEmptyQueue() {
         var rng = SeededRNG(state: 1)
         var q = PlayQueue()
@@ -133,6 +156,53 @@ final class QueueTests: XCTestCase {
         XCTAssertEqual(q.items.count, 4, "The current song and earlier ones stay")
         q.drop(songID: "b")
         XCTAssertEqual(q.items.map(\.songID), ["a", "b", "a"])
+    }
+}
+
+final class MainColorTests: XCTestCase {
+    func testOrangeStaysAsItWas() {
+        XCTAssertEqual(MainColor.orange.light, 0xB34700)
+        XCTAssertEqual(MainColor.orange.dark, 0xFF9A1F)
+        XCTAssertEqual(MainColor.presets.map(\.name), ["Orange", "Red", "Pink", "Purple", "Blue", "Green"])
+    }
+
+    func testContrast() {
+        XCTAssertEqual(MainColor.contrast(0x000000, 0xFFFFFF), 21, accuracy: 0.01)
+        XCTAssertEqual(MainColor.contrast(0x123456, 0x123456), 1, accuracy: 0.0001)
+    }
+
+    func testEveryColorCanBeRead() {
+        var all = MainColor.presets
+        let steps: [UInt32] = [0, 51, 102, 153, 204, 255]
+        for r in steps { for g in steps { for b in steps { all.append(MainColor(custom: (r << 16) | (g << 8) | b)) } } }
+        for color in all {
+            XCTAssertGreaterThanOrEqual(MainColor.contrast(color.light, 0xFFFFFF), 4.5, color.id)
+            XCTAssertGreaterThanOrEqual(MainColor.contrast(color.dark, 0x000000), 7, color.id)
+        }
+        XCTAssertEqual(MainColor.forLightMode(0x000080), 0x000080, "Dark enough already")
+        XCTAssertEqual(MainColor.forDarkMode(0xFFFF00), 0xFFFF00, "Bright enough already")
+    }
+
+    func testSavedColors() {
+        for color in MainColor.presets { XCTAssertEqual(MainColor.saved(color.id), color) }
+        let own = MainColor(custom: 0x0A1B2C)
+        XCTAssertEqual(own.id, "0A1B2C")
+        XCTAssertTrue(own.isCustom)
+        XCTAssertEqual(MainColor.saved(own.id), own)
+        let useless: [String?] = [nil, "", "mauve", "12345", "1234567", "+12345", "GGGGGG"]
+        for bad in useless { XCTAssertEqual(MainColor.saved(bad), .orange) }
+    }
+
+    func testChoiceIsKept() throws {
+        let name = "theme-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let theme = Theme(defaults: defaults)
+        XCTAssertEqual(theme.main, .orange)
+        theme.choose(MainColor(custom: 0x3366CC))
+        XCTAssertEqual(Theme(defaults: defaults).main.base, 0x3366CC)
+        defaults.set("nonsense", forKey: Theme.key)
+        XCTAssertEqual(Theme(defaults: defaults).main, .orange)
     }
 }
 

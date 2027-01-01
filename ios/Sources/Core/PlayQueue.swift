@@ -30,6 +30,15 @@ struct PlayQueue: Codable, Equatable {
 
     mutating func append(songIDs: [String]) { append(songIDs.map { QueueItem(songID: $0) }) }
 
+    /// Adds the user's own songs at the end, but ahead of what Auto DJ added there by itself. Planned sets keep their place.
+    mutating func enqueue(_ new: [QueueItem]) {
+        let first = index.map { $0 + 1 } ?? 0
+        var place = items.count
+        while place > first, items[place - 1].djSection == DJMix.mark { place -= 1 }
+        items.insert(contentsOf: new, at: place)
+        if index == nil, !items.isEmpty { index = 0 }
+    }
+
     /// Moves on. `automatic` is true when a song finished by itself, which is when repeat-one applies.
     @discardableResult
     mutating func advance(automatic: Bool) -> QueueItem? {

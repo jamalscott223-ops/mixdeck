@@ -268,7 +268,7 @@ private struct PlayerPage: View {
         HStack(spacing: 0) {
             shortcut("Show Queue", "list.bullet") { open(.queue) }
             shortcut("Show Lyrics", "quote.bubble") { open(.lyrics) }
-            RoutePicker().frame(width: 44, height: 44).frame(maxWidth: .infinity)
+            RoutePicker(tint: .accent).frame(width: 44, height: 44).frame(maxWidth: .infinity)
             speed.frame(maxWidth: .infinity)
             sleepTimer.frame(maxWidth: .infinity)
         }
@@ -338,15 +338,17 @@ private struct CoverArt: View {
 
 /// Apple's own button for choosing AirPlay speakers and headphones.
 private struct RoutePicker: UIViewRepresentable {
+    /// Passed in, so the button is updated when the user chooses another colour.
+    let tint: Color
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
         picker.backgroundColor = .clear
         picker.tintColor = .secondaryLabel
-        picker.activeTintColor = UIColor(Color.accent)
+        picker.activeTintColor = UIColor(tint)
         picker.prioritizesVideoDevices = false
         return picker
     }
-    func updateUIView(_ view: AVRoutePickerView, context: Context) {}
+    func updateUIView(_ view: AVRoutePickerView, context: Context) { view.activeTintColor = UIColor(tint) }
 }
 
 /// Appears only when the user has to do something, or when a song won’t play.
@@ -602,6 +604,7 @@ struct QueuePage: View {
         let next = app.queue.upNext
         VStack(spacing: 0) {
             controls(count: next.count)
+            shortcuts(count: next.count)
             Divider()
             List {
                 if let now = app.queue.current, let song = library.song(now.songID) {
@@ -612,7 +615,7 @@ struct QueuePage: View {
                         .onMove { app.queue.moveUpNext(from: $0, to: $1) }
                         .onDelete { offsets in remove(Set(offsets.map { next[$0].id })) }
                     if next.isEmpty {
-                        Text(app.dj == .running ? "Auto DJ adds more songs as this one ends." : "Nothing else is queued. Swipe a song right anywhere in Mixdeck to add it.")
+                        Text(app.dj == .running ? "Auto DJ adds more songs as this one ends." : "Nothing else is queued. Tap Add Songs, or swipe a song right anywhere in Mixdeck.")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
@@ -644,7 +647,7 @@ struct QueuePage: View {
             IconButton(title: "Shuffle what’s next", symbol: "shuffle") { app.shuffleQueue() }.disabled(count < 2)
             Menu {
                 Button("Save as Playlist", systemImage: "music.note.list") { saveAsPlaylist() }
-                Button("Clear Up Next", systemImage: "trash", role: .destructive) { withAnimation { app.changeQueue("Cleared what’s next") { $0.clearUpNext() } } }.disabled(count == 0)
+                Button("Clear Up Next", systemImage: "trash", role: .destructive) { clear() }.disabled(count == 0)
             } label: { Image(systemName: "ellipsis").controlTarget() }
                 .accessibilityLabel("Queue options").disabled(app.queue.items.isEmpty)
             Button { withAnimation { editing = editing.isEditing ? .inactive : .active } } label: {
@@ -656,8 +659,27 @@ struct QueuePage: View {
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
+    /// The two things people do most here, one tap away.
+    private func shortcuts(count: Int) -> some View {
+        HStack(spacing: Space.s) {
+            Button { app.open(.addToQueue) } label: { shortcut("Add Songs", "plus") }
+            Button { clear() } label: { shortcut("Clear", "trash") }
+                .accessibilityLabel("Clear Up Next")
+                .disabled(count == 0).opacity(count == 0 ? 0.4 : 1)
+        }
+        .buttonStyle(PressStyle())
+        .padding(.horizontal, Space.margin).padding(.bottom, Space.s)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
+    private func shortcut(_ title: String, _ symbol: String) -> some View {
+        Label(title, systemImage: symbol).font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.7)
+            .padding(.horizontal, Space.s).frame(maxWidth: .infinity, minHeight: 44)
+            .background(Color(uiColor: .tertiarySystemFill), in: .rect(cornerRadius: 12))
+    }
+    private func clear() { withAnimation { app.changeQueue("Cleared what’s next") { $0.clearUpNext() } } }
+
     private func row(_ item: QueueItem) -> some View {
-        SongRow(song: library.songOrUnknown(item.songID), note: sectionName(item)) { app.jump(to: item) }
+        SongRow(song: library.songOrUnknown(item.songID), note: sectionName(item), queued: editing.isEditing ? nil : item.id) { app.jump(to: item) }
             .swipeActions(edge: .trailing) {
                 Button("Delete", systemImage: "trash", role: .destructive) { remove([item.id]) }
             }
