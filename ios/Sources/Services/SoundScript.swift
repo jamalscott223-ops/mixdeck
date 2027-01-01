@@ -23,6 +23,8 @@ enum SoundScript {
       }});
       function tell(what) { try { webkit.messageHandlers.sound.postMessage(what); } catch (e) {} }
 
+      // Without this, processed sound stops when the phone locks.
+      try { navigator.audioSession.type = 'playback'; } catch (e) {}
       var context = new (window.AudioContext || window.webkitAudioContext)({latencyHint: 'playback'});
       var bands = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000].map(function(hertz, i) {
         var band = context.createBiquadFilter();
