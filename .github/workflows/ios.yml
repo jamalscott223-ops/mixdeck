@@ -7,8 +7,8 @@ name: Build iOS app
 
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
+    branches: [check-queue]
+
   pull_request:
   workflow_dispatch:
 
