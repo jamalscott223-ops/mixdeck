@@ -303,6 +303,10 @@ jobs:
             echo "If it will not install, use \`Mixdeck-$VERSION-NoShare.ipa\`. It is the same app"
             echo "without the button in the iPhone share menu."
             echo
+            echo "**What's new**"
+            echo
+            cat docs/WHATS-NEW.txt
+            echo
             echo '```'
             cat summary.txt
             echo '```'
@@ -325,6 +329,7 @@ jobs:
             --icon-url "$base/icon.png" \
             --website "https://github.com/$REPO" \
             --developer "$OWNER" \
+            --notes "$(cat docs/WHATS-NEW.txt)" \
             --output release/altstore-source.json
 
       - name: Create the release

@@ -5,10 +5,9 @@ You need a Windows 10 or 11 PC, an iPhone with **iOS 17.4 or later** (what the c
 Type your Apple ID and password only into iTunes, AltServer or AltStore, on your own PC and iPhone.
 Never put them in a chat, a GitHub page or this project.
 
-> **Sign-in is broken for everyone right now (checked 29 December 2026).** Since about 25 December, AltServer 1.8.7 says
-> "Your account information was entered incorrectly (-20970)" even when the password is right. It is not your account, so
-> don't reset your password. Wait for a newer AltServer from [altstore.io](https://altstore.io), and follow
-> [the report](https://github.com/altstoreio/AltStore/issues/1924). Don't type your Apple ID into unofficial "fixed" copies.
+> **You need AltServer 1.8.8 or later (out since 30 December 2026).** Version 1.8.7 says "Your account information was
+> entered incorrectly (-20970)" even when the password is right. If you have it, install the new one over it (step 1.2).
+> Don't type your Apple ID into unofficial "fixed" copies.
 
 ## 1. Set up the PC (once)
 
@@ -34,7 +33,7 @@ Never put them in a chat, a GitHub page or this project.
 
 The share button is a small second app inside Mixdeck. With a free Apple ID it uses one extra App ID (you get 10 at a time, and each expires after a week), and it may count towards the 3-app limit.
 
-To get updates inside AltStore, add this address under **Sources**. It installs the full app:
+To get updates inside AltStore, open Mixdeck's **Settings** and tap **Get Updates in AltStore**, or add this address under **Sources** yourself. It installs the full app:
 `https://github.com/jamalscott223-ops/mixdeck/releases/latest/download/altstore-source.json`
 
 ## 4. Refresh it every week
@@ -61,7 +60,8 @@ install [iTunes from Apple](https://www.apple.com/itunes/) (scroll to "Looking f
 
 - **Could not find AltServer:** check that it is running, that both devices are on the same home network (not a school or public one), and that Windows Firewall allows it. Plugging in the cable avoids Wi-Fi problems.
 - **No Trust prompt on the iPhone:** in Task Manager's startup apps, make sure [iTunes Mobile Device Helper](https://support.apple.com/en-us/109054) is enabled.
-- **Sign-in or 2FA errors:** update to AltServer 1.8.7 and AltStore 2.3.4 or later, which fixed several, and check the PC's date and time.
+- **Sign-in or 2FA errors:** update to AltServer 1.8.8 or later, then use its **Install AltStore** again so the iPhone gets the matching AltStore. Check the PC's date and time.
+- **-22411 or -20209 with AltServer 1.8.8:** [some](https://github.com/altstoreio/AltStore/issues/1924) [people](https://github.com/altstoreio/AltStore/issues/1934) still get these. Wait a while and try again before changing anything on your Apple ID.
 - **Anything else:** look up the code on [AltStore's error page](https://faq.altstore.io/altstore-classic/error-codes).
 
-Checked against AltStore's pages on 29 December 2026.
+Checked against AltStore's pages and update feed on 1 January 2027.

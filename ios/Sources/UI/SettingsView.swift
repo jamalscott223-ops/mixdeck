@@ -8,6 +8,7 @@ struct SettingsView: View {
             AccountSettings()
             BackupSettings()
             TasteSettings()
+            UpdateSettings()
             AboutSection()
         }
         .scrollDismissesKeyboard(.interactively)
@@ -167,6 +168,26 @@ private struct TasteSettings: View {
         for id in data.songs.keys { data.songs[id]?.taste = 0 }
         library.data = data
         app.say("Auto DJ will start fresh")
+    }
+}
+
+// MARK: - Updates
+
+/// AltStore offers new versions of apps from the sources it knows, and keeps the library when it installs one.
+private struct UpdateSettings: View {
+    @Environment(AppModel.self) private var app
+
+    /// AltStore's own link for adding a source.
+    static let link = Net.url("altstore://source", ["url": "https://github.com/jamalscott223-ops/mixdeck/releases/latest/download/altstore-source.json"])
+
+    var body: some View {
+        Section {
+            Button("Get Updates in AltStore", systemImage: "arrow.down.app") {
+                UIApplication.shared.open(Self.link) { opened in if !opened { app.say("AltStore isn’t on this iPhone") } }
+            }
+        } header: { Text("Updates") } footer: {
+            Text("Adds Mixdeck to AltStore’s Sources, so new versions show up there. With a free Apple ID, also open AltStore every few days and tap Refresh All, or Mixdeck stops opening after 7 days.")
+        }
     }
 }
 

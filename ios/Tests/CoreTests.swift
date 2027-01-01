@@ -539,7 +539,8 @@ final class SavedDataTests: XCTestCase {
 
     @MainActor
     func testLibraryListsFollowChanges() throws {
-        let library = Library(file: try makeFile(#"{"songs":{"a":{"id":"a","title":"One"},"b":{"id":"b","title":"Two"}},"library":["a"]}"#))
+        let library = Library(file: try makeFile(#"{"songs":{"a":{"id":"a","title":"One"}},"library":["a"]}"#))
+        library.keep([Song(id: "b", title: "Two", artist: "")])
         XCTAssertEqual(library.librarySongs.map(\.id), ["a"])
         XCTAssertFalse(library.isSaved("b"))
         library.save(["b", "b", "a"])

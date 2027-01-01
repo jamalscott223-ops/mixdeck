@@ -5,8 +5,16 @@ struct LyricsService {
     var send: HTTPSend = Net.live
     private struct Reply: Decodable { let duration: Double?; let instrumental: Bool?; let plainLyrics: String?; let syncedLyrics: String? }
 
+    /// Other services write "A, B" and "(feat. C)", which the database often doesn't, so a miss is asked again in short.
     func lyrics(for song: Song) async throws -> Lyrics? {
-        let q = ["artist_name": song.artist, "track_name": song.title]
+        if let found = try await lyrics(title: song.title, artist: song.artist, for: song) { return found }
+        let title = Matcher.withoutGuests(song.title).trimmingCharacters(in: .whitespaces), artist = MusicBrainz.mainArtist(song.artist)
+        guard !title.isEmpty, title != song.title || artist != song.artist else { return nil }
+        return try await lyrics(title: title, artist: artist, for: song)
+    }
+
+    private func lyrics(title: String, artist: String, for song: Song) async throws -> Lyrics? {
+        let q = ["artist_name": artist, "track_name": title]
         let (data, http) = try await Net.patient(Net.named(Net.url("https://lrclib.net/api/search", q)), with: send)
         guard http.statusCode == 200, let all = try? JSONDecoder().decode([Reply].self, from: data) else {
             throw AppError.message("The lyrics service isn’t answering. Try again later.")

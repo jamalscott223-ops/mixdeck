@@ -114,6 +114,8 @@ struct YouTubeAPI {
         let url = Net.url("https://www.youtube.com/oembed", ["format": "json", "url": "https://www.youtube.com/watch?v=\(id)"])
         let (data, http) = try await Net.patient(URLRequest(url: url), with: send)
         if http.statusCode == 429 { throw AppError.message("YouTube is limiting requests. Try again in a minute.") }
+        // Trouble at YouTube's end says nothing about the video.
+        if http.statusCode >= 500 { throw AppError.message("YouTube isn’t answering right now. Try again in a minute.") }
         guard http.statusCode == 200, let r = try? JSONDecoder().decode(Reply.self, from: data) else { return nil }
         return VideoCandidate(id: id, title: r.title, channel: r.author_name)
     }

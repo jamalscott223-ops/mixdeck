@@ -101,6 +101,17 @@ final class InsightTests: XCTestCase {
         XCTAssertNil(none)
     }
 
+    func testLyricsAreAskedForAgainInShort() async throws {
+        let web = FakeWeb { url in
+            let text = url.absoluteString.removingPercentEncoding ?? ""
+            return (200, text.contains("feat") || text.contains("Jéja") ? "[]" : #"[{"duration":200,"plainLyrics":"Words"}]"#)
+        }
+        let song = Song(id: "a", title: "On & On (feat. Daniel Levi)", artist: "Cartoon, Jéja", duration: 200)
+        let found = try await LyricsService(send: web.send).lyrics(for: song)
+        XCTAssertEqual(found, .plain("Words"))
+        XCTAssertEqual(web.urls.count, 2)
+    }
+
     func testMusicBrainzHelpers() {
         XCTAssertEqual(MusicBrainz.mainArtist("Drake, 21 Savage"), "Drake")
         XCTAssertEqual(MusicBrainz.mainArtist("Janji feat. Johnning"), "Janji")
@@ -262,6 +273,15 @@ final class ImportTests: XCTestCase {
         XCTAssertEqual(later.rows.map(\.state), [.waiting, .waiting, .skipped])
         XCTAssertEqual(later.rows.map(\.kept), ["abcdefghijk", nil, "abcdefghijk"])
         XCTAssertTrue(later.rows.allSatisfy { $0.chosen == nil && $0.candidates.isEmpty })
+    }
+
+    func testTroubleAtYouTubeIsNotAMissingVideo() async throws {
+        let gone = try await YouTubeAPI(send: FakeWeb { _ in (404, "") }.send).lookUp("abcdefghijk")
+        XCTAssertNil(gone)
+        do {
+            _ = try await YouTubeAPI(send: FakeWeb { _ in (501, "") }.send).lookUp("abcdefghijk")
+            XCTFail("A server problem must not count as a deleted video")
+        } catch { XCTAssertTrue(error is AppError) }
     }
 
     func testKeptVideoCostsNoSearch() async throws {
@@ -600,6 +620,19 @@ final class LibraryTests: XCTestCase {
         XCTAssertFalse(second.loadProblem)
     }
 
+    func testStraySongsAreDroppedOnOpening() {
+        let file = tempFile()
+        let first = Library(file: file)
+        first.keep(["saved", "listed", "queued", "heard", "liked", "stray"].map { song($0) })
+        first.save(["saved"])
+        first.createPlaylist("P", songs: ["listed"])
+        first.data.queue.append(songIDs: ["queued"])
+        first.recordPlay("heard", counted: true, seconds: 5)
+        first.edit("liked") { $0.liked = true }
+        first.saveNow()
+        XCTAssertEqual(Set(Library(file: file).data.songs.keys), ["saved", "listed", "queued", "heard", "liked"])
+    }
+
     func testBackupAndRestore() throws {
         let from = Library(file: tempFile()), file = tempFile(), to = Library(file: file)
         from.createPlaylist("Kept")
@@ -645,6 +678,36 @@ final class AutoDJTests: XCTestCase {
         XCTAssertEqual(app.queue.items.map(\.songID), ["s0", "s1"])
         XCTAssertEqual(app.currentSong?.id, "s1")
         XCTAssertEqual(app.dj, .off)
+    }
+
+    func testPauseAlsoStopsWaitingForSimilarSongs() async throws {
+        let app = makeApp(songs: 1)
+        let web = FakeWeb { url in
+            Thread.sleep(forTimeInterval: 0.1)
+            return url.path.hasSuffix("/radio")
+                ? (200, #"{"data":[{"title":"Near","duration":180,"artist":{"name":"Someone"}}]}"#)
+                : (200, #"{"data":[{"id":1,"name":"Someone"}]}"#)
+        }
+        app.importer.send = web.send
+        app.isMixing = false
+        defer { app.isMixing = false }
+        app.play(["s0"])
+        app.queue.repeatMode = .all
+        app.isMixing = true
+        XCTAssertEqual(app.queue.repeatMode, .off, "Repeat would keep Auto DJ from ever adding a song")
+        app.skip()    // nothing is next yet, so it waits
+        app.pause()   // as the sleep timer does
+        for _ in 0..<150 where app.queue.upNext.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(app.queue.upNext.count, 1)
+        XCTAssertEqual(app.currentSong?.id, "s0")
+        XCTAssertFalse(app.player.isPlaying)
+    }
+
+    func testPlaceWorthGoingBackTo() {
+        XCTAssertEqual(AppModel.place(5, of: 200), 0)
+        XCTAssertEqual(AppModel.place(90, of: 200), 90)
+        XCTAssertEqual(AppModel.place(190, of: 200), 0)
+        XCTAssertEqual(AppModel.place(90, of: nil), 90)
     }
 
     func testPlanWaitsForStart() {

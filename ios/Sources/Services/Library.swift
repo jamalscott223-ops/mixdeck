@@ -57,6 +57,15 @@ extension Snapshot {
     }
 
     var isEmpty: Bool { songs.isEmpty && playlists.isEmpty }
+
+    /// Without the songs that were only ever seen in a search, a chart or a radio. They would pile up and slow down every save.
+    func withoutStrays() -> Snapshot {
+        var used = Set(library).union(history).union(playlists.flatMap(\.songIDs)).union(queue.items.map(\.songID)).union(plays.map(\.songID))
+        for row in imports.flatMap(\.rows) { used.formUnion([row.chosen?.id, row.kept, row.track.videoID].compactMap { $0 }) }
+        var tidy = self
+        tidy.songs = songs.filter { used.contains($0.key) || $0.value.liked || $0.value.taste != 0 }
+        return tidy
+    }
 }
 
 @MainActor @Observable
@@ -97,6 +106,8 @@ final class Library {
         // A newer version may have saved things this one doesn't know about.
         let isNewer = loaded.version > Snapshot.currentVersion
         loaded.version = Snapshot.currentVersion
+        // Only now, while no screen shows any of them. A file that needs a copy first is left as it is.
+        if !problem, !damage, !isNewer { loaded = loaded.withoutStrays() }
         self.file = url
         data = loaded
         loadProblem = problem

@@ -103,6 +103,10 @@ final class AppModel {
     @ObservationIgnored private var genreTask: Task<Void, Never>?
     @ObservationIgnored private var heard = 0.0
     @ObservationIgnored private var lastPosition = 0.0
+    /// The video that already got its second try after a hiccup.
+    @ObservationIgnored private var retried: String?
+    /// Where the last saved place in the song is.
+    @ObservationIgnored private var placeSaved = 0.0
     private(set) var matching: Set<UUID> = []
     var matchProblem: AppError?
 
@@ -119,7 +123,26 @@ final class AppModel {
         player.onStatus = { [weak self] in self?.updateLockScreen(); self?.stayAwake() }
         player.onRemote = { [weak self] next in if next { self?.skip() } else { self?.back() } }
         player.onTime = { [weak self] now in self?.tick(now) }
-        if let song = currentSong, let video = song.videoID { loaded = song.id; player.load(video, autoplay: false) }
+        if let song = currentSong, let video = song.videoID { loaded = song.id; player.load(video, at: savedPlace(in: song), autoplay: false) }
+    }
+
+    // MARK: Picking up where the user left off
+
+    private static let placeKey = "place"
+    private func savePlace() {
+        guard let id = loaded, player.videoID != nil else { return }
+        placeSaved = player.position
+        UserDefaults.standard.set(["song": id, "seconds": player.position] as [String: Any], forKey: Self.placeKey)
+    }
+    private func savedPlace(in song: Song) -> Double {
+        guard let saved = UserDefaults.standard.dictionary(forKey: Self.placeKey), saved["song"] as? String == song.id, let seconds = saved["seconds"] as? Double else { return 0 }
+        return Self.place(seconds, of: song.duration)
+    }
+    /// The first seconds and the very end aren't worth going back to.
+    static func place(_ seconds: Double, of duration: Double?) -> Double {
+        guard seconds > 10 else { return 0 }
+        if let duration, duration > 0, seconds > duration - 15 { return 0 }
+        return seconds
     }
 
     func say(_ text: String) {
@@ -144,6 +167,7 @@ final class AppModel {
         let step = now - lastPosition
         if step > 0, step < 2 { heard += step; clearRefusals() }
         lastPosition = now
+        if abs(now - placeSaved) > 10 { savePlace() }
         if heard > 2 { prepareNext(); blend(at: now) }
     }
 
@@ -178,13 +202,17 @@ final class AppModel {
 
     func togglePlay() {
         if player.isPlaying || finding != nil { pause() }
+        // The queue had run out, and songs were added since.
+        else if player.status == .ended, queue.repeatMode != .one, !queue.upNext.isEmpty { queue.advance(automatic: false); startCurrent() }
         else if player.videoID == nil || player.status == .ended { startCurrent() }
         else { wantsMusic = true; player.play() }
     }
     func pause() {
         wantsMusic = false
+        waitsForSimilar = false   // or the music would start again by itself, even after the sleep timer
         stopFinding()
         player.pause()
+        savePlace()
     }
     func skip() {
         closeListen(skipped: true)
@@ -218,6 +246,8 @@ final class AppModel {
         counted = false
         heard = 0
         lastPosition = 0
+        placeSaved = 0
+        retried = nil
         wantsMusic = true
         waitsForSimilar = false
         if song.unplayable { return advanceAfterFailure(song) }
@@ -363,7 +393,7 @@ final class AppModel {
     private func songEnded() {
         clearRefusals()
         closeListen(skipped: false)
-        if sleep == .endOfSong { setSleep(nil); return say("Sleep timer finished") }
+        if sleep == .endOfSong { wantsMusic = false; setSleep(nil); return say("Sleep timer finished") }
         if queue.advance(automatic: true) != nil { startCurrent(mixed: isMixing) }
         else if extendSet(), queue.advance(automatic: true) != nil { startCurrent() }
         else { _ = waitForSimilar() }
@@ -371,7 +401,7 @@ final class AppModel {
 
     /// Updates listening history, which Auto DJ uses to tell familiar songs from new ones.
     private func closeListen(skipped: Bool) {
-        guard !counted, player.videoID != nil, let id = loaded, player.position > 5 || !skipped else { return }
+        guard !counted, player.videoID != nil, let id = loaded, !skipped || (player.position > 5 && heard > 0) else { return }
         counted = true
         let heardEnough = !skipped || player.position > 60 || (player.duration > 0 && player.position > player.duration / 2)
         library.recordPlay(id, counted: heardEnough, seconds: heard)
@@ -379,7 +409,8 @@ final class AppModel {
     }
 
     private func refused(_ id: String, _ permanent: Bool) {
-        guard permanent, !youTubeRefuses, let item = queue.current, let song = library.song(item.songID), song.videoID == id else { return }
+        guard permanent else { return tryOnceMore(id) }
+        guard !youTubeRefuses, let item = queue.current, let song = library.song(item.songID), song.videoID == id else { return }
         // Its video was found on an earlier day and has been blocked since, so it is looked up again.
         if song.isFromElsewhere, spares[song.id] == nil {
             refusedVideos.insert(id)
@@ -396,6 +427,16 @@ final class AppModel {
         if Set(refusedItems.map(\.songID)).count >= 3 { return stopForYouTube() }
         library.edit(song.id) { $0.unplayable = true }
         advanceAfterFailure(song)
+    }
+    /// A slow connection or a hiccup in the player shouldn't end the music, above all with the phone locked.
+    private func tryOnceMore(_ id: String) {
+        guard wantsMusic, retried != id, player.videoID == id else { return }
+        retried = id
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard let self, self.wantsMusic, self.player.videoID == id, case .failed = self.player.status else { return }
+            self.player.play()
+        }
     }
     /// Takes back the marks on songs that did nothing wrong, and returns to the one the user wanted.
     private func stopForYouTube() {
@@ -584,6 +625,8 @@ final class AppModel {
     private func startMixing() {
         if dj != .off { setDJ(false) }
         mixSeed = currentSong?.id
+        // A queue that repeats never runs low, so Auto DJ would wait forever.
+        if queue.repeatMode != .off { queue.repeatMode = .off; say("Auto DJ is on. Repeat is off.") }
         addSimilar()
     }
     /// Off means off: whatever Auto DJ was still going to play leaves the queue. The song that is on carries on.

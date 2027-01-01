@@ -1,0 +1,9 @@
+- Opens where you left off in the song you last played.
+- A song that is slow to load gets a second try instead of stopping the music.
+- Play goes on to songs you added after the queue ran out, instead of repeating the last one.
+- Pausing, or the sleep timer, also stops Auto DJ while it looks for the next song.
+- Turning on Auto DJ turns off Repeat, which kept it from adding songs.
+- Finds lyrics for more songs, such as ones with several artists.
+- Imports no longer call a song missing when YouTube has a hiccup.
+- Keeps the library small by forgetting songs you only saw in a search.
+- New in Settings: Get Updates in AltStore.

@@ -71,7 +71,7 @@ enum Matcher {
     }
 
     /// The title without "(feat. …)", which one service adds and another leaves out.
-    private static func withoutGuests(_ title: String) -> String {
+    static func withoutGuests(_ title: String) -> String {
         guard words(title).contains(where: { ["feat", "ft", "featuring"].contains($0) }) else { return title }
         let guests = #"\s*[\(\[]\s*(feat|ft|featuring)\b[^\)\]]*[\)\]]|\s+(feat|ft|featuring)\b[^\(\[]*"#
         return title.replacingOccurrences(of: guests, with: " ", options: [.regularExpression, .caseInsensitive])

@@ -144,6 +144,7 @@ final class WebPlayer: NSObject {
             guard !Task.isCancelled, let self, self.status == .loading, !self.needsTap else { return }
             if !self.ready { self.pageFailed = true }
             self.status = .failed("This is taking too long. Check your connection.")
+            if let id = self.videoID { self.onRefused(id, false) }
         }
     }
 
