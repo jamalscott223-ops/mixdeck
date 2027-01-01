@@ -411,6 +411,7 @@ final class SavedDataTests: XCTestCase {
         s.lyricsOffset = 1.5
         s.video = "v"
         s.art = URL(string: "https://example.com/cover.jpg")
+        s.soundCloud = SoundCloud.id(7)
         return s
     }
 

@@ -156,6 +156,12 @@ final class MixdeckUITests: XCTestCase {
         app.segmentedControls.buttons["Queue"].tap()
         XCTAssertTrue(labelled("CONTAINS", "On & On").waitForExistence(timeout: 5), "The queue should list the next song")
         shot("09 Queue")
+        app.buttons["Queue options"].firstMatch.tap()
+        let save = app.buttons["Save as Playlist"].firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 20), "The queue's menu should open")
+        shot("09b Queue options")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.9)).tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 10), "The queue's menu should close")
         app.segmentedControls.buttons["Lyrics"].tap()
         shot("10 Lyrics")
 
@@ -176,7 +182,6 @@ final class MixdeckUITests: XCTestCase {
         for _ in 0..<3 where !next.isHittable { app.swipeUp() }
         next.tap()
         XCTAssertTrue(labelled("CONTAINS", "Your Mix").waitForExistence(timeout: 5))
-        app.buttons["mixStyle"].firstMatch.tap()
         app.buttons["Bass Swap"].firstMatch.tap()
         shot("37 Your mix")
         app.buttons["Close Options"].tap()

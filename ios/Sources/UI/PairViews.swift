@@ -90,16 +90,11 @@ struct MixPanel: View {
 
     private var rows: some View {
         VStack(alignment: .leading, spacing: Space.l) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack {
-                    Text("Style")
-                    Spacer(minLength: 0)
-                    Picker("Style", selection: Binding(get: { mix.style }, set: { new in change { $0.style = new } })) {
-                        ForEach(SongMix.Style.allCases) { Text($0.label).tag($0) }
-                    }
-                    .pickerStyle(.menu).tint(.dj)
-                    .accessibilityIdentifier("mixStyle")
-                }
+            // Plain buttons, because a pop-up menu in this panel froze the app while it opened.
+            VStack(alignment: .leading, spacing: Space.s) {
+                Text("Style").accessibilityAddTraits(.isHeader)
+                styles([.auto, .smooth, .bass])
+                styles([.filter, .echo, .cut])
                 Text(mix.style.about).font(.footnote).foregroundStyle(.secondary)
             }
             row("Length", "\(Int(mix.seconds)) seconds") {
@@ -144,6 +139,24 @@ struct MixPanel: View {
         }
         .tint(.dj)
         .padding(.horizontal, Space.margin).padding(.vertical, Space.l)
+    }
+
+    private func styles(_ some: [SongMix.Style]) -> some View {
+        HStack(spacing: Space.s) {
+            ForEach(some) { style in
+                let isChosen = mix.style == style
+                Button { change { $0.style = style } } label: {
+                    Text(style.label).font(.footnote.weight(.medium)).lineLimit(1).minimumScaleFactor(0.7)
+                        .foregroundStyle(isChosen ? AnyShapeStyle(.black) : AnyShapeStyle(.primary))
+                        .padding(.horizontal, Space.xs)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(isChosen ? Color.dj : Color(uiColor: .tertiarySystemFill), in: .rect(cornerRadius: 12))
+                        .contentShape(.rect)
+                }
+                .buttonStyle(PressStyle())
+                .accessibilityAddTraits(isChosen ? .isSelected : [])
+            }
+        }
     }
 
     private func row<Control: View>(_ title: String, _ value: String, @ViewBuilder control: () -> Control) -> some View {
