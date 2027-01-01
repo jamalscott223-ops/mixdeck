@@ -40,7 +40,7 @@ final class AppModel {
     let discovery = Discovery()
     var importer = ImportService()
 
-    private(set) var dj: DJState = .off
+    private(set) var dj: DJState = .off { didSet { if dj != oldValue { updateMixer() } } }
     /// The planned set, editable until each part is reached.
     var plan: [PlannedBlock] = []
     private(set) var toast: String?
@@ -69,10 +69,12 @@ final class AppModel {
             guard isMixing != oldValue else { return }
             UserDefaults.standard.set(isMixing, forKey: "isMixing")
             if isMixing { startMixing() } else { stopMixing() }
+            updateMixer()
         }
     }
     /// The mix the user chose, with its settings.
     var mix: DJMix { library.data.mixes.first { $0.id.uuidString == library.data.chosenMix } ?? library.data.mixes.first ?? DJMix(name: "Mix") }
+    private var justMixed: String?
     /// The song the mix began with.
     @ObservationIgnored private var mixSeed: String?
     /// What is popular now, for Home.
@@ -122,6 +124,7 @@ final class AppModel {
         self.library = library
         self.player = player
         player.sound = SoundSettings.load()
+        player.mixes = isMixing || !library.data.songMixes.isEmpty
         player.onEnded = { [weak self] in self?.songEnded() }
         player.onRefused = { [weak self] id, permanent in self?.refused(id, permanent) }
         player.onDuration = { [weak self] _, seconds in
@@ -290,7 +293,7 @@ final class AppModel {
     }
 
     /// `mixed` is true when Auto DJ goes from one song into the next.
-    private func startCurrent(mixed: Bool = false, overlap: Double = 0) {
+    private func startCurrent(mixed: Bool = false, with plan: SongMix? = nil, at start: Double? = nil) {
         stopFinding()
         guard let song = currentSong else { return player.stop() }
         counted = false
@@ -303,7 +306,7 @@ final class AppModel {
         if song.unplayable { return advanceAfterFailure(song) }
         if let video = song.videoID {
             loaded = song.id
-            player.load(video, at: mixed ? intro(of: song) : 0, fadesIn: mixed && mix.blend > 0, overlap: overlap)
+            player.load(video, at: start ?? plan?.startAt ?? (mixed ? intro(of: song) : 0), fadesIn: mixed && mix.blend > 0, with: plan)
         } else { find(song) }
         stayAwake()
         updateLockScreen()
@@ -442,12 +445,12 @@ final class AppModel {
         if !new.songs.isEmpty || !new.albums.isEmpty { charts = new }
     }
 
-    private func songEnded(overlap: Double = 0) {
+    private func songEnded(with plan: SongMix? = nil) {
         clearRefusals()
         if !counted, heard > 30 { learn(Taste.finished) }
         closeListen(skipped: false)
         if sleep == .endOfSong { wantsMusic = false; setSleep(nil); return say("Sleep timer finished") }
-        if queue.advance(automatic: true) != nil { startCurrent(mixed: isMixing, overlap: overlap) }
+        if queue.advance(automatic: true) != nil { startCurrent(mixed: isMixing, with: plan) }
         else if extendSet(), queue.advance(automatic: true) != nil { startCurrent() }
         else { _ = waitForSimilar() }
     }
@@ -791,21 +794,88 @@ final class AppModel {
         addSimilar()
     }
 
-    /// Leaves a song a little early: for the crossfade, or as a DJ would. Only when the next one can start right away.
+    /// Auto DJ and saved mixes need a player that can play two songs at once.
+    func updateMixer() { player.mixes = isMixing || dj == .running || !library.data.songMixes.isEmpty }
+
+    /// The two songs of the last transition, while the second one plays.
+    var mixedPair: (from: Song, to: Song)? {
+        guard let pair = justMixed.flatMap(SongMix.songs), pair.to == currentSong?.id,
+              let from = library.song(pair.from), let to = library.song(pair.to) else { return nil }
+        return (from, to)
+    }
+
+    /// What the user saved for these two songs.
+    func savedMix(_ from: String, _ to: String) -> SongMix? { library.data.songMixes[SongMix.key(from, to)] }
+    /// Nil goes back to automatic.
+    func saveMix(_ new: SongMix?, _ from: String, _ to: String) {
+        library.data.songMixes[SongMix.key(from, to)] = new
+        updateMixer()
+    }
+    /// The user's own mix first, then what Auto DJ does, then the plain crossfade. Nil means no overlap.
+    func plannedMix(_ from: String, _ to: String) -> SongMix? {
+        if let own = savedMix(from, to) { return own }
+        if isMixing || dj == .running, mix.blend > 0 { return SongMix(seconds: Double(mix.blend)) }
+        let crossfade = player.sound.crossfade
+        return crossfade > 0 ? SongMix(style: .smooth, seconds: Double(crossfade), matchesBeat: false) : nil
+    }
+    /// Plays the moments before the transition, so the user can hear it. Works again right after it, to compare.
+    func tryMix(_ from: String, _ to: String) {
+        let isPlaying = currentSong?.id == from && queue.upNext.first?.songID == to
+        let plan = savedMix(from, to) ?? plannedMix(from, to) ?? SongMix()
+        let length = (isPlaying && player.duration > 0 ? player.duration : library.song(from)?.duration) ?? 0
+        guard length > 45 else { return say("This song is too short to mix") }
+        // Without Auto DJ or a saved mix nothing would happen at the end.
+        if plannedMix(from, to) == nil { saveMix(plan, from, to) }
+        let end = length - min(plan.seconds + 1.5, length / 3), place = max(0, min(plan.leaveAt ?? end, end) - 20)
+        if isPlaying {
+            player.seek(to: place)
+            if !player.isPlaying { togglePlay() }
+        } else if let now = queue.index, now > 0, queue.current?.songID == to, queue.items[now - 1].songID == from {
+            queue.goBack()
+            startCurrent(at: place)
+        } else { return say("These two aren’t next to each other in the queue any more") }
+        say("The mix starts in about 20 seconds")
+    }
+
+    /// Goes into the next song a little early, as a DJ would. Any two songs will do, as long as the next one has been found.
     private func blend(at now: Double) {
-        let crossfade = player.canOverlap ? Double(player.sound.crossfade) : 0
-        // Seconds of the song, which pass faster or slower when the speed isn't normal.
-        let early = max(isMixing ? Double(mix.blend) : 0, crossfade * player.rate), left = player.duration - now
-        guard player.status == .playing, queue.repeatMode != .one, sleep != .endOfSong,
-              let next = queue.upNext.first.flatMap({ library.song($0.songID) }), let video = next.videoID, !next.unplayable else { return player.stopFading() }
-        switch Handover.at(left: left, duration: player.duration, early: early) {
+        guard player.status == .playing, queue.repeatMode != .one, sleep != .endOfSong, let song = currentSong,
+              let next = queue.upNext.first.flatMap({ library.song($0.songID) }), let video = next.videoID, !next.unplayable,
+              let plan = plannedMix(song.id, next.id) else { return player.stopFading() }
+        // Lining the beats up takes a moment before the next song is heard.
+        let overlaps = player.canOverlap, early = overlaps ? (plan.seconds + 1.5) * player.rate : plan.seconds
+        switch Handover.at(now, duration: player.duration, early: early, leaveAt: plan.leaveAt) {
         case .stay: player.stopFading()
-        case .go: songEnded(overlap: crossfade)
+        case .go:
+            justMixed = overlaps ? SongMix.key(song.id, next.id) : nil
+            songEnded(with: overlaps ? plan : nil)
         case .getReady:
-            if crossfade > 0 { player.getReady(video, at: intro(of: next)) }
-            else if left <= early + 4 { player.fadeOut(over: left - early) }
+            if overlaps {
+                let start = plan.startAt ?? intro(of: next)
+                player.getReady(video, at: start, free: start == 0 && plan.startAt == nil)
+            } else if player.duration - now <= early + 4, plan.leaveAt == nil { player.fadeOut(over: max(0.2, player.duration - now - early)) }
             else { player.stopFading() }
         }
+    }
+
+    // MARK: Comments
+
+    func comments(on song: String) -> [SongComment] { library.data.comments[song] ?? [] }
+    func addComment(_ text: String, to song: String, at seconds: Double) {
+        let text = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(SongComment.longest))
+        guard !text.isEmpty else { return }
+        var all = comments(on: song)
+        all.append(SongComment(at: max(0, seconds), text: text))
+        library.data.comments[song] = all.sorted { ($0.at, $0.date) < ($1.at, $1.date) }
+    }
+    func changeComment(_ id: UUID, on song: String, to text: String) {
+        let text = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(SongComment.longest))
+        guard !text.isEmpty, let i = library.data.comments[song]?.firstIndex(where: { $0.id == id }) else { return }
+        library.data.comments[song]?[i].text = text
+    }
+    func deleteComment(_ id: UUID, on song: String) {
+        let left = comments(on: song).filter { $0.id != id }
+        library.data.comments[song] = left.isEmpty ? nil : left
     }
 
     /// Adds a few songs that fit behind the last one in the queue, while Auto DJ is mixing.

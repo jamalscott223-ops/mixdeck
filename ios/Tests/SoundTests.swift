@@ -50,10 +50,44 @@ final class SoundTests: XCTestCase {
     }
 
     func testWhenASongMakesWay() {
-        XCTAssertEqual(Handover.at(left: 30, duration: 200, early: 6), .stay)
-        XCTAssertEqual(Handover.at(left: 15, duration: 200, early: 6), .getReady)
-        XCTAssertEqual(Handover.at(left: 6, duration: 200, early: 6), .go)
-        XCTAssertEqual(Handover.at(left: 1, duration: 200, early: 0), .stay, "Off means the song plays to its end")
-        XCTAssertEqual(Handover.at(left: 5, duration: 60, early: 6), .stay, "Short songs are left whole")
+        XCTAssertEqual(Handover.at(100, duration: 200, early: 6), .stay)
+        XCTAssertEqual(Handover.at(160, duration: 200, early: 6), .getReady)
+        XCTAssertEqual(Handover.at(194, duration: 200, early: 6), .go)
+        XCTAssertEqual(Handover.at(199, duration: 200, early: 0), .stay, "Off means the song plays to its end")
+        XCTAssertEqual(Handover.at(38, duration: 40, early: 6), .stay, "Short songs are left whole")
+    }
+
+    func testLeavingWhereTheUserSaid() {
+        XCTAssertEqual(Handover.at(70, duration: 200, early: 10, leaveAt: 90), .getReady)
+        XCTAssertEqual(Handover.at(90, duration: 200, early: 10, leaveAt: 90), .go)
+        XCTAssertEqual(Handover.at(120, duration: 200, early: 10, leaveAt: 90), .stay, "After a jump past it the song plays on")
+        XCTAssertEqual(Handover.at(191, duration: 200, early: 10, leaveAt: 90), .go)
+        XCTAssertEqual(Handover.at(191, duration: 200, early: 10, leaveAt: 199), .go, "There has to be room for the overlap")
+    }
+
+    func testMixesAndCommentsAreSaved() throws {
+        var data = Snapshot()
+        data.songs = ["a": Song(id: "a", title: "A", artist: ""), "b": Song(id: "b", title: "B", artist: ""), "c": Song(id: "c", title: "C", artist: ""), "d": Song(id: "d", title: "D", artist: "")]
+        data.songMixes[SongMix.key("a", "b")] = SongMix(style: .bass, seconds: 14, leaveAt: 100, startAt: 12, matchesBeat: false)
+        data.comments["c"] = [SongComment(at: 61, text: "Here")]
+        let back = try JSONDecoder().decode(Snapshot.self, from: JSONEncoder().encode(data))
+        XCTAssertEqual(back.songMixes, data.songMixes)
+        XCTAssertEqual(back.comments["c"]?.first?.text, "Here")
+        XCTAssertEqual(Set(back.withoutStrays().songs.keys), ["a", "b", "c"])
+    }
+
+    func testDamagedMixIsTidied() throws {
+        let mix = try JSONDecoder().decode(SongMix.self, from: Data(#"{"style":"??","seconds":900}"#.utf8))
+        XCTAssertEqual(mix.style, .auto)
+        XCTAssertEqual(mix.seconds, SongMix.lengths.upperBound)
+        XCTAssertTrue(mix.matchesBeat)
+    }
+
+    func testTheCommentForThisMoment() {
+        let all = [SongComment(at: 10, text: "one"), SongComment(at: 13, text: "two")]
+        XCTAssertNil(SongComment.current(all, at: 9))
+        XCTAssertEqual(SongComment.current(all, at: 11)?.text, "one")
+        XCTAssertEqual(SongComment.current(all, at: 14)?.text, "two")
+        XCTAssertNil(SongComment.current(all, at: 18))
     }
 }

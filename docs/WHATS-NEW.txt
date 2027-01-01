@@ -1,3 +1,4 @@
-- Equalizer with ten bands, 12 presets, and your own saved ones.
-- Crossfade: the end of one song plays over the start of the next, 1 to 12 seconds. Works with and without Auto DJ.
-- Find both on the player, under the speed button, or in Settings. They start out off. While either is on, songs play in YouTube's standard quality.
+- Auto DJ now mixes any two songs: the next one starts while the first still plays, and the beats line up when the songs are close enough. If they aren't, it still makes a smooth change.
+- Your own mix for two songs: on the player, tap Mix Into Next Song. Pick the style, the length and where each song comes in, then tap Hear It. It is saved for those two songs.
+- Comments: write one on a song and it is pinned to that moment, shown on the bar, and pops up when the song gets there. They stay on your iPhone.
+- While Auto DJ is on or you have a saved mix, songs play in YouTube's standard quality.

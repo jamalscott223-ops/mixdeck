@@ -158,6 +158,29 @@ final class MixdeckUITests: XCTestCase {
         shot("09 Queue")
         app.segmentedControls.buttons["Lyrics"].tap()
         shot("10 Lyrics")
+
+        app.segmentedControls.buttons["Comments"].tap()
+        let field = app.descendants(matching: .any)["commentField"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20))
+        field.typeText("Best part")
+        shot("36 Writing a comment")
+        app.buttons["Post Comment"].tap()
+        XCTAssertTrue(labelled("CONTAINS", "Best part").waitForExistence(timeout: 5), "The comment should be in the list")
+        shot("36b Comments")
+
+        app.segmentedControls.buttons["Playing"].tap()
+        let next = app.buttons["nextMix"].firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout: 5), "Two songs in a row should offer a mix")
+        for _ in 0..<3 where !next.isHittable { app.swipeUp() }
+        next.tap()
+        XCTAssertTrue(labelled("CONTAINS", "Your Mix").waitForExistence(timeout: 5))
+        app.buttons["mixStyle"].firstMatch.tap()
+        app.buttons["Bass Swap"].firstMatch.tap()
+        shot("37 Your mix")
+        app.buttons["Close Options"].tap()
+        XCTAssertTrue(labelled("CONTAINS", "Yours: Bass Swap").waitForExistence(timeout: 5), "The mix should be saved for the two songs")
         app.buttons["Close"].tap()
         XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 5))
     }

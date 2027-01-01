@@ -3,7 +3,7 @@ import SwiftUI
 import Translation
 
 struct NowPlayingView: View {
-    enum Page: String, CaseIterable, Identifiable { case player = "Playing", queue = "Queue", lyrics = "Lyrics"; var id: Self { self } }
+    enum Page: String, CaseIterable, Identifiable { case player = "Playing", queue = "Queue", lyrics = "Lyrics", comments = "Comments"; var id: Self { self } }
     @Environment(AppModel.self) private var app
     @Environment(WebPlayer.self) private var player
     @Environment(VideoPlacement.self) private var placement
@@ -86,6 +86,7 @@ struct NowPlayingView: View {
                     case .player: PlayerPage(song: song, showsCover: !showsVideo) { page = $0 }
                     case .queue: QueuePage()
                     case .lyrics: LyricsPage(song: song)
+                    case .comments: CommentsPage(song: song).id(song.id)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -197,6 +198,7 @@ private struct PlayerPage: View {
                     title
                     PlayerNotice(song: song)
                     Scrubber()
+                    CommentLine(song: song) { open(.comments) }
                     Transport()
                     if app.dj == .off { MixBar() }
                     shortcuts
@@ -256,7 +258,9 @@ private struct PlayerPage: View {
             .buttonStyle(PressStyle())
             .accessibilityLabel("Up next: \(next.title), \(next.artist)")
             .accessibilityHint("Shows the queue")
+            MixCard(from: song, to: next)
         }
+        if let pair = app.mixedPair { MixCard(from: pair.from, to: pair.to, isDone: true) }
     }
 
     private var shortcuts: some View {
@@ -434,6 +438,15 @@ private struct Scrubber: View {
             GeometryReader { area in
                 Capsule().fill(Color.primary.opacity(0.18))
                     .overlay(alignment: .leading) { Rectangle().fill(Color.accent).frame(width: area.size.width * CGFloat(known ? now / length : 0)) }
+                    .overlay(alignment: .leading) {
+                        // Where the comments are.
+                        if known, let song = app.currentSong {
+                            ForEach(app.comments(on: song.id)) { comment in
+                                Circle().fill(.white).frame(width: 6, height: 6)
+                                    .offset(x: area.size.width * CGFloat(min(1, comment.at / length)) - 3)
+                            }
+                        }
+                    }
                     .clipShape(.capsule)
                     .frame(height: dragging == nil ? 8 : 14)
                     .frame(maxHeight: .infinity)

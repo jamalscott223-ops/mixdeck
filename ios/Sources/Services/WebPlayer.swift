@@ -37,9 +37,15 @@ final class WebPlayer: NSObject {
     /// A video that only plays without the equalizer.
     @ObservationIgnored private var plainVideo: String?
     @ObservationIgnored private var soundFailures = 0
+    /// Auto DJ is on, or there are saved mixes, so two songs have to be able to play together.
+    var mixes = false {
+        didSet { if mixes != oldValue, mode != wantedMode { soundFailures = 0; plainVideo = nil; reload() } }
+    }
+    /// How the last transition went, in a few words.
+    private(set) var lastMix: String?
     private var wantedMode: Mode {
-        guard sound.isOn, soundFailures < 3, plainVideo == nil || plainVideo != videoID else { return .plain }
-        return sound.crossfade > 0 ? .overlap : .equalizer
+        guard sound.isOn || mixes, soundFailures < 3, plainVideo == nil || plainVideo != videoID else { return .plain }
+        return sound.crossfade > 0 || mixes ? .overlap : .equalizer
     }
     /// Two songs can play over each other right now.
     var canOverlap: Bool { ready && mode == .overlap && soundState == .on }
@@ -90,7 +96,7 @@ final class WebPlayer: NSObject {
         ready = false
         pageFailed = false
         mode = wantedMode
-        soundState = mode == .plain ? (sound.isOn ? .unavailable : .off) : .waiting
+        soundState = mode == .plain ? (sound.isOn || mixes ? .unavailable : .off) : .waiting
         let scripts = webView.configuration.userContentController
         scripts.removeAllUserScripts()
         for source in [Self.remoteButtons] + (mode == .plain ? [] : [SoundScript.source(for: Self.base)]) {
@@ -121,14 +127,14 @@ final class WebPlayer: NSObject {
 
     // MARK: Controls
 
-    func load(_ id: String, at start: Double = 0, autoplay: Bool = true, fadesIn: Bool = false, overlap: Double = 0) {
+    func load(_ id: String, at start: Double = 0, autoplay: Bool = true, fadesIn: Bool = false, with mix: SongMix? = nil) {
         // The ID goes into a script, so nothing but YouTube's own characters may pass.
         guard Self.isSafe(id) else {
             videoID = nil
             status = .failed("This song’s YouTube link is damaged.")
             return
         }
-        let overlaps = overlap > 0 && autoplay && canOverlap
+        let overlap = autoplay && canOverlap ? mix : nil
         videoID = id
         prepared = nil
         // Going back to the equalizer after a song without it waits until the app is open: a locked phone may not load a page.
@@ -140,8 +146,8 @@ final class WebPlayer: NSObject {
         jump = nil
         status = autoplay ? .loading : .paused
         isFading = false
-        if overlaps {
-            script("cross('\(id)',\(start),\(overlap))")
+        if let overlap {
+            script("cross('\(id)',\(start),{style:'\(overlap.style.rawValue)',seconds:\(overlap.seconds),match:\(overlap.matchesBeat)})")
         } else {
             script("cut()")
             run("\(autoplay ? "loadVideoById" : "cueVideoById")({videoId:'\(id)',startSeconds:\(start)})")
@@ -149,11 +155,11 @@ final class WebPlayer: NSObject {
         }
         if autoplay { startWatchdog(); holdPageAwake() } else { watchdog?.cancel() }
     }
-    /// Lets the second player look up the next song, so the overlap starts on time.
-    func getReady(_ id: String, at start: Double) {
-        guard canOverlap, Self.isSafe(id), prepared != id else { return }
-        prepared = id
-        script("prepare('\(id)',\(start))")
+    /// Warms the next song up in the second player, unheard, to find its beat. `free` lets it skip a quiet opening.
+    func getReady(_ id: String, at start: Double, free: Bool) {
+        guard canOverlap, Self.isSafe(id), prepared != "\(id)@\(start)" else { return }
+        prepared = "\(id)@\(start)"
+        script("prepare('\(id)',\(start),\(free))")
     }
     @ObservationIgnored private var prepared: String?
     /// Stops, with the reason nothing is playing.
@@ -189,6 +195,7 @@ final class WebPlayer: NSObject {
     }
     func setRate(_ new: Double) {
         rate = new
+        script("userRate=\(new)")
         run("setPlaybackRate(\(new))")
         onStatus()
     }
@@ -230,8 +237,12 @@ final class WebPlayer: NSObject {
         // Late news about the previous video must not be mistaken for the new one.
         if body["event"] as? String != "error", let about = body["video"] as? String, !about.isEmpty, about != videoID { return }
         switch body["event"] as? String {
+        case "mixed":
+            lastMix = SongMix.summary(style: body["style"] as? String ?? "", matched: body["matched"] as? Bool ?? false,
+                                      from: body["from"] as? Double ?? 0, to: body["to"] as? Double ?? 0)
         case "ready":
             ready = true
+            script("userRate=\(rate)")
             sendBands()
             if let id = videoID { load(id, at: position, autoplay: isPlaying) }
         case "offline":
@@ -298,7 +309,7 @@ final class WebPlayer: NSObject {
     <style>html,body{margin:0;height:100%;background:#000;overflow:hidden}iframe{position:absolute;inset:0;width:100%;height:100%;border:0;display:block}</style></head>
     <body><script>
     // p is the player being heard. With crossfade there is a second one, and they take turns.
-    var mode = '%MODE%', players = [], opened = 0, active = 0, p, going = null, prepared = '';
+    var mode = '%MODE%', players = [], opened = 0, active = 0, p, going = null, warmup = null, noWarmup = false, userRate = 1;
     var say = function(event, value, duration) { webkit.messageHandlers.player.postMessage({event: event, value: value || 0, duration: duration || 0, video: current()}); };
     function current() { try { return (p.getVideoData() || {}).video_id || ''; } catch (e) { return ''; } }
     // Web pages that process sound go quiet when the phone locks, unless they say that music is what they are for.
@@ -316,13 +327,17 @@ final class WebPlayer: NSObject {
         onReady: function() { if (++opened === players.length) say('ready'); },
         onStateChange: function(e) {
           if (i !== active) {
+            if (warmup && warmup.i === i && e.data === 1) return listen();
             // Paused by the iPhone after all: then it goes on without sound of its own, which is allowed.
             if (going && going.began && going.was === i && e.data === 2 && !going.muted) { going.muted = true; going.old.mute(); going.old.playVideo(); }
             return;
           }
-          if (going && !going.began && e.data === 1) overlap(); say('state', e.data); tick();
+          // The silent warm-up must never stop the music. If it does, there won't be another.
+          if (e.data === 2 && warmup && warmup.heard && Date.now() - warmup.heard < 1500) { noWarmup = true; stopWarmup(); p.playVideo(); return; }
+          if (going && !going.began && e.data === 1) overlap();
+          say('state', e.data); tick();
         },
-        onError: function(e) { if (i === active) say('error', e.data); else prepared = ''; },
+        onError: function(e) { if (i === active) say('error', e.data); else stopWarmup(); },
         onAutoplayBlocked: function() { if (i === active) say('blocked'); }
       }});
       // iOS only lets the frame keep its sound on a locked phone if it has this. The app has no microphone access to give.
@@ -332,33 +347,114 @@ final class WebPlayer: NSObject {
     function tell(i, order) { var frame = document.getElementById('p' + i); if (mode !== 'plain' && frame && frame.contentWindow) frame.contentWindow.postMessage({mixdeckSound: order}, '*'); }
 
     function equalize(bands, room) { players.forEach(function(one, i) { tell(i, {bands: bands, room: room}); }); }
-    function prepare(id, at) {
-      if (players.length < 2 || going) return;
-      prepared = id + '@' + at;
-      players[1 - active].cueVideoById({videoId: id, startSeconds: at});
+    // Asks a player what beat it hears.
+    var asked = 0, answers = {};
+    addEventListener('message', function(e) { var h = e.data && e.data.mixdeckHeard; if (h && answers[h.ask]) { answers[h.ask](h); delete answers[h.ask]; } });
+    function ask(i) {
+      return new Promise(function(done) {
+        var id = ++asked;
+        answers[id] = done;
+        tell(i, {ask: id});
+        setTimeout(function() { if (answers[id]) { delete answers[id]; done(null); } }, 1500);
+      });
     }
+
+    // The next song runs without being heard for a few seconds, to find its beat and where its sound begins. Then it waits.
+    function prepare(id, at, free) {
+      if (players.length < 2 || going || (warmup && warmup.key === id + '@' + at)) return;
+      var i = 1 - active;
+      warmup = {i: i, key: id + '@' + at, at: at, heard: 0, beat: null, start: at, tries: free ? 2 : 0};
+      tell(i, {fade: [0, 0, 0], clear: 1, forget: 1});
+      players[i].mute();
+      if (noWarmup) players[i].cueVideoById({videoId: id, startSeconds: at}); else players[i].loadVideoById({videoId: id, startSeconds: at});
+    }
+    function listen() {
+      var w = warmup, q = players[w.i];
+      if (w.heard) return;
+      w.heard = Date.now();
+      q.unMute();
+      setTimeout(async function check() {
+        if (warmup !== w) return;
+        var h = await ask(w.i);
+        if (warmup !== w) return;
+        w.beat = h && h.beat;
+        // Music videos can open with a long quiet scene. Looks further on for the music.
+        if (w.tries && w.beat && w.beat.quiet) { w.tries--; w.at += 15; q.seekTo(w.at, true); tell(w.i, {forget: 1}); return setTimeout(check, 11000); }
+        w.start = startOf(w);
+        w.done = true;
+        q.mute(); q.pauseVideo(); q.seekTo(w.start, true);
+      }, 11000);
+    }
+    // Skips silence at the start, and begins on a beat when there is a clear one.
+    function startOf(w) {
+      var b = w.beat, start = w.at;
+      if (!b) return start;
+      if (b.first !== null && b.first > start + 0.4 && b.first < start + 8) start = b.first - 0.05;
+      if (b.sure > 0.15) { var beat = 60 / b.bpm; start = b.at + Math.ceil((start - b.at) / beat - 0.05) * beat; }
+      return Math.max(0, start);
+    }
+    function stopWarmup() { if (!warmup) return; var q = players[warmup.i]; warmup = null; if (q) { q.mute(); q.stopVideo(); } }
+
     // The next song starts in the other player without sound. Once it runs, both are heard while one turns into the other.
-    function cross(id, at, seconds) {
+    function cross(id, at, plan) {
+      var ready = warmup && warmup.key === id + '@' + at ? warmup : null;
+      if (ready) warmup = null;
       cut();
-      going = {old: p, was: active, seconds: seconds, began: false};
+      going = {old: p, was: active, plan: plan, began: false, beat: ready && ready.beat};
       active = 1 - active;
       p = players[active];
       front();
       tell(active, {fade: [0, 0, 0]});
       p.mute();
-      if (prepared === id + '@' + at) p.playVideo(); else p.loadVideoById({videoId: id, startSeconds: at});
-      prepared = '';
+      if (ready && (ready.done || noWarmup)) p.playVideo();
+      else if (ready) { p.seekTo(at, true); p.playVideo(); if (ready.heard) overlap(); }
+      else p.loadVideoById({videoId: id, startSeconds: at});
     }
-    function overlap() {
-      going.began = true;
+    async function overlap() {
+      var g = going, plan = g.plan;
+      if (g.began) return;
+      g.began = true;
       // The new song started muted, because an iPhone pauses the old one when another starts with sound.
       p.unMute();
-      tell(active, {fade: [0, 1, going.seconds]});
-      tell(going.was, {fade: [1, 0, going.seconds]});
-      going.timer = setTimeout(cut, going.seconds * 1000 + 300);
+      var pair = await Promise.all([ask(g.was), ask(active)]);
+      if (going !== g) return;
+      var a = pair[0], b = pair[1], found = a && a.beat, mine = g.beat || (b && b.beat), rate = userRate, matched = false, length = 0;
+      if (plan.match && found && mine && found.sure > 0.15 && mine.sure > 0.15) {
+        // Half and double speed count as the same beat.
+        var speed = found.bpm * a.rate, ratio = speed / mine.bpm / userRate;
+        while (ratio > 1.42) ratio /= 2;
+        while (ratio < 0.7) ratio *= 2;
+        if (Math.abs(ratio - 1) <= 0.09) { rate = ratio * userRate; matched = true; length = 60 / Math.max(speed, mine.bpm * rate); }
+      }
+      if (matched) {
+        tell(active, {rate: rate});
+        for (var turn = 0; turn < 2; turn++) {
+          pair = await Promise.all([ask(g.was), ask(active)]);
+          if (going !== g) return;
+          a = pair[0]; b = pair[1];
+          if (!a || !b) break;
+          var then = b.clock, old = a.place + (then - a.clock) / 1000 * a.rate;
+          var by = ((old - found.at) / a.rate - (b.place - mine.at) / rate) / length;
+          by = (by - Math.round(by)) * length;
+          g.off = by;
+          tell(active, {align: {by: by, rate: rate}});
+          if (turn === 0) await new Promise(function(r) { setTimeout(r, Math.abs(by) / 0.5 * 1000 + 350); });
+          if (going !== g) return;
+        }
+      }
+      g.matched = matched;
+      var left = g.old.getDuration() - g.old.getCurrentTime();
+      var seconds = Math.max(0.5, Math.min(plan.seconds, left > 0 ? left / (a ? a.rate : 1) - 0.2 : plan.seconds));
+      var style = plan.style !== 'auto' ? plan.style : seconds < 5 ? 'smooth' : matched ? 'bass' : 'filter';
+      tell(g.was, {mix: {side: 'out', style: style, seconds: seconds, beat: length}});
+      tell(active, {mix: {side: 'in', style: style, seconds: seconds, beat: length}});
+      webkit.messageHandlers.player.postMessage({event: 'mixed', style: style, matched: matched, from: found ? found.bpm : 0, to: mine ? mine.bpm : 0});
+      // An echo rings on for a moment.
+      g.timer = setTimeout(cut, seconds * 1000 + (style === 'echo' ? 2500 : 300));
     }
     // Ends an overlap, finished or not, with only the new song left.
     function cut() {
+      stopWarmup();
       if (!going) return;
       var done = going;
       going = null;
@@ -366,8 +462,9 @@ final class WebPlayer: NSObject {
       done.old.stopVideo();
       done.old.unMute();
       p.unMute();
-      tell(active, {fade: [null, 1, 0.1]});
-      setTimeout(function() { if (!going) tell(done.was, {fade: [1, 1, 0]}); }, 400);
+      tell(active, {fade: [null, 1, 0.1], clear: 1});
+      if (done.matched) tell(active, {settle: userRate});
+      setTimeout(function() { if (!going && !warmup) tell(done.was, {fade: [1, 1, 0], clear: 1, rate: 1}); }, 400);
     }
 
     var fade;

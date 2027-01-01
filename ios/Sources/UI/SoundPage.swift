@@ -38,7 +38,7 @@ struct SoundPage: View {
                     }
                 }
             } footer: {
-                Text("The end of one song plays over the start of the next. Works with and without Auto DJ, for songs longer than a minute and a half.")
+                Text("The end of one song plays over the start of the next. For when Auto DJ is off. Auto DJ makes its own mixes.")
             }
             if sound.isOn {
                 Section {

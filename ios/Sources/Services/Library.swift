@@ -26,9 +26,13 @@ struct Snapshot: Codable {
     var snoozed: [String: Date] = [:]
     /// Artists whose new albums come first on Home.
     var followed: [String] = []
+    /// The user's own transitions, by `SongMix.key`.
+    var songMixes: [String: SongMix] = [:]
+    /// The user's comments, by song.
+    var comments: [String: [SongComment]] = [:]
 
     enum CodingKeys: String, CodingKey {
-        case version, songs, library, playlists, sections, history, queue, imports, recentSearches, smart, plays, taste, genreChecked, mixes, chosenMix, blocked, snoozed, followed
+        case version, songs, library, playlists, sections, history, queue, imports, recentSearches, smart, plays, taste, genreChecked, mixes, chosenMix, blocked, snoozed, followed, songMixes, comments
     }
     static let currentVersion = 1
 }
@@ -58,6 +62,8 @@ extension Snapshot {
         blocked = r.list(.blocked) ?? []
         snoozed = r.table(.snoozed)
         followed = r.list(.followed) ?? []
+        songMixes = r.table(.songMixes)
+        comments = r.table(.comments)
     }
 
     private static func unique(_ ids: [String]) -> [String] {
@@ -74,6 +80,8 @@ extension Snapshot {
         var tidy = self
         tidy.snoozed = snoozed.filter { $0.value > Date() }
         used.formUnion(tidy.snoozed.keys)
+        used.formUnion(comments.keys)
+        for pair in songMixes.keys.compactMap(SongMix.songs) { used.formUnion([pair.from, pair.to]) }
         tidy.songs = songs.filter { used.contains($0.key) || $0.value.liked || $0.value.taste != 0 }
         return tidy
     }

@@ -70,13 +70,94 @@ struct SoundSettings: Codable, Equatable {
     func store() { UserDefaults.standard.set(try? JSONEncoder().encode(self), forKey: Self.key) }
 }
 
+/// How one song goes into another. Auto DJ makes its own, and the user can save one for any two songs.
+struct SongMix: Codable, Equatable {
+    enum Style: String, Codable, CaseIterable, Identifiable {
+        case auto, smooth, bass, filter, echo, cut
+        var id: Self { self }
+        var label: String {
+            switch self {
+            case .auto: "Automatic"
+            case .smooth: "Smooth Fade"
+            case .bass: "Bass Swap"
+            case .filter: "Filter"
+            case .echo: "Echo Out"
+            case .cut: "Quick Cut"
+            }
+        }
+        var about: String {
+            switch self {
+            case .auto: "Mixdeck picks what fits the two songs."
+            case .smooth: "One song fades out while the other fades in."
+            case .bass: "Both play together, and halfway the bass jumps from one to the other."
+            case .filter: "One song thins out while the other opens up. Good for songs that don’t match."
+            case .echo: "The first song stops and its echo rings into the next."
+            case .cut: "Straight into the next song at the end of the overlap."
+            }
+        }
+    }
+    var style = Style.auto
+    var seconds = 10.0
+    /// Where in the first song the transition begins. Nil is near its end.
+    var leaveAt: Double?
+    /// Where the next song begins. Nil is its start.
+    var startAt: Double?
+    /// Speeds the next song up or down a little so the beats fall together, when they are close enough.
+    var matchesBeat = true
+
+    static let lengths = 2.0...20.0
+    enum CodingKeys: String, CodingKey { case style, seconds, leaveAt, startAt, matchesBeat }
+
+    static func key(_ from: String, _ to: String) -> String { from + "|" + to }
+    static func songs(in key: String) -> (from: String, to: String)? {
+        let parts = key.split(separator: "|").map(String.init)
+        return parts.count == 2 ? (parts[0], parts[1]) : nil
+    }
+
+    static func summary(style: String, matched: Bool, from: Double, to: Double) -> String {
+        let name = (Style(rawValue: style) ?? .auto).label
+        return matched ? "\(name), beats matched at \(Int(from.rounded())) BPM" : name
+    }
+}
+
+extension SongMix {
+    init(from decoder: Decoder) throws {
+        let r = try SafeReader(decoder, CodingKeys.self)
+        style = r.value(.style, or: .auto)
+        seconds = min(Self.lengths.upperBound, max(Self.lengths.lowerBound, r.value(.seconds, or: 10)))
+        leaveAt = r.maybe(.leaveAt)
+        startAt = r.maybe(.startAt)
+        matchesBeat = r.value(.matchesBeat, or: true)
+    }
+}
+
+/// What the user wrote about a moment in a song.
+struct SongComment: Codable, Identifiable, Equatable {
+    var id = UUID()
+    /// Seconds into the song.
+    var at: Double
+    var text: String
+    var date = Date()
+
+    /// How long a comment stays on screen while the song plays.
+    static let shown = 5.0
+    static let longest = 500
+    /// The latest one whose moment it is.
+    static func current(_ all: [SongComment], at now: Double) -> SongComment? {
+        all.filter { now >= $0.at && now < $0.at + shown }.max { ($0.at, $0.date) < ($1.at, $1.date) }
+    }
+}
+
 /// When a song makes way for the next one.
 enum Handover: Equatable {
     case stay, getReady, go
-    /// `early` is how many seconds before its end the song makes way.
-    static func at(left: Double, duration: Double, early: Double) -> Handover {
-        guard early > 0, duration > 90, left > 0 else { return .stay }
-        if left <= early { return .go }
-        return left <= early + 12 ? .getReady : .stay
+    /// `early` is how many seconds of the song the transition needs. `leaveAt` is the user's own place for it.
+    static func at(_ now: Double, duration: Double, early: Double, leaveAt: Double? = nil) -> Handover {
+        guard early > 0, duration > 45, now < duration else { return .stay }
+        let end = duration - min(early, duration / 3)
+        // Past the user's place, as after a jump, the song plays on to its end.
+        let leave = leaveAt.map { $0 < end && now < $0 + 3 ? $0 : end } ?? end
+        if now >= leave { return .go }
+        return now >= leave - 45 ? .getReady : .stay
     }
 }

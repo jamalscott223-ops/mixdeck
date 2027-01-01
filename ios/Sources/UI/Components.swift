@@ -474,7 +474,7 @@ struct SongMenu: View {
 /// while that is showing, because the video is drawn on top of the page.
 @MainActor @Observable
 final class Panels {
-    enum Kind: Equatable { case song(Song, playlist: UUID?), sleep, speed }
+    enum Kind: Equatable { case song(Song, playlist: UUID?), mix(from: Song, to: Song), sleep, speed }
     private(set) var current: Kind?
 
     func show(_ kind: Kind) {
@@ -515,6 +515,7 @@ struct PanelHost: View {
         Group {
             switch kind {
             case .song(let song, let playlist): SongPanel(song: song, playlist: playlist)
+            case .mix(let from, let to): MixPanel(from: from, to: to)
             case .sleep: SleepPanel()
             case .speed: SpeedPanel()
             }

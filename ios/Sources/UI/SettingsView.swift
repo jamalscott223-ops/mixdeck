@@ -137,6 +137,7 @@ private struct BackupSettings: View {
             try library.restore(from: url)
             app.setDJ(false)
             app.player.stop()
+            app.updateMixer()
             file = nil
             app.say("Library restored")
         } catch { problem = error.localizedDescription }
