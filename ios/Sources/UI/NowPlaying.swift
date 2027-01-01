@@ -1,5 +1,6 @@
 import AVKit
 import SwiftUI
+import Translation
 
 struct NowPlayingView: View {
     enum Page: String, CaseIterable, Identifiable { case player = "Playing", queue = "Queue", lyrics = "Lyrics"; var id: Self { self } }
@@ -187,7 +188,11 @@ private struct PlayerPage: View {
     var body: some View {
         ScrollView {
             VStack(spacing: Space.xl) {
-                if showsCover { CoverArt(song: song, size: coverSize) }
+                if showsCover {
+                    CoverArt(song: song, size: coverSize)
+                        .contentShape(.rect)
+                        .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { swiped($0.translation) })
+                }
                 VStack(spacing: Space.m) {
                     title
                     PlayerNotice(song: song)
@@ -206,14 +211,24 @@ private struct PlayerPage: View {
         }
     }
 
+    /// Left is the next song, right the one before.
+    private func swiped(_ move: CGSize) {
+        guard abs(move.width) > 60, abs(move.width) > abs(move.height) * 2 else { return }
+        if move.width < 0 { app.skip() } else { app.back() }
+    }
+
     private var title: some View {
         HStack(alignment: .top, spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(song.title).font(.title2.bold()).lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
-                Text(song.artist).font(.body).foregroundStyle(.secondary).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                    .accessibilityAddTraits(.isHeader)
+                Button { app.openArtist(of: song) } label: {
+                    Text(song.artist).font(.body).foregroundStyle(.secondary).lineLimit(typeSize.isAccessibilitySize ? 2 : 1).multilineTextAlignment(.leading)
+                }
+                .buttonStyle(PressStyle())
+                .disabled(song.artist.isEmpty)
+                .accessibilityHint("Opens the artist")
             }
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
             Spacer(minLength: Space.s)
             LikeButton(song: song)
             IconButton(title: "More", symbol: "ellipsis") { panels.show(.song(song, playlist: nil)) }
@@ -249,6 +264,7 @@ private struct PlayerPage: View {
             shortcut("Show Queue", "list.bullet") { open(.queue) }
             shortcut("Show Lyrics", "quote.bubble") { open(.lyrics) }
             RoutePicker().frame(width: 44, height: 44).frame(maxWidth: .infinity)
+            speed.frame(maxWidth: .infinity)
             sleepTimer.frame(maxWidth: .infinity)
         }
         .font(.title3)
@@ -256,6 +272,15 @@ private struct PlayerPage: View {
     }
     private func shortcut(_ title: String, _ symbol: String, _ action: @escaping () -> Void) -> some View {
         IconButton(title: title, symbol: symbol, action: action).buttonStyle(.plain).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+    }
+    private var speed: some View {
+        Button { panels.show(.speed) } label: {
+            Text("\(player.rate.formatted())×").font(.subheadline.weight(.semibold)).monospacedDigit()
+                .foregroundStyle(player.rate == 1 ? AnyShapeStyle(.secondary) : AnyShapeStyle(.accent)).controlTarget()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Playback speed")
+        .accessibilityValue("\(player.rate.formatted()) times")
     }
     private var sleepTimer: some View {
         Button { panels.show(.sleep) } label: {
@@ -369,7 +394,7 @@ private struct Transport: View {
     var body: some View {
         let mode = app.queue.repeatMode
         HStack(spacing: 0) {
-            IconButton(title: "Shuffle what’s next", symbol: "shuffle") { app.shuffleQueue(); app.say("Shuffled what’s next") }
+            IconButton(title: "Shuffle what’s next", symbol: "shuffle") { app.shuffleQueue() }
                 .font(.title3).foregroundStyle(.secondary).disabled(app.queue.upNext.count < 2)
             Spacer(minLength: 0)
             IconButton(title: "Previous song", symbol: "backward.fill") { skips += 1; app.back() }
@@ -393,6 +418,7 @@ private struct Transport: View {
 
 /// The only part of the player page that redraws as the song plays.
 private struct Scrubber: View {
+    @Environment(AppModel.self) private var app
     @Environment(WebPlayer.self) private var player
     @State private var dragging: Double?
     /// Where the song was when the finger went down.
@@ -416,10 +442,11 @@ private struct Scrubber: View {
             }
             .frame(height: 36)
             .animation(.easeOut(duration: 0.15), value: dragging == nil)
-            HStack {
-                Text(known ? clock(now) : "–:––")
-                Spacer()
-                Text(known ? "-" + clock(player.duration - now) : "–:––")
+            HStack(spacing: 0) {
+                Text(known ? clock(now) : "–:––").frame(maxWidth: .infinity, alignment: .leading)
+                jump(-10, "gobackward.10").disabled(!known)
+                jump(10, "goforward.10").disabled(!known)
+                Text(known ? "-" + clock(player.duration - now) : "–:––").frame(maxWidth: .infinity, alignment: .trailing)
             }
             .font(.caption.weight(.medium)).monospacedDigit().foregroundStyle(.secondary)
             .dynamicTypeSize(...DynamicTypeSize.accessibility3)
@@ -437,6 +464,15 @@ private struct Scrubber: View {
         }
         .onChange(of: player.videoID) { dragging = nil; origin = nil }
         .onChange(of: isHeld) { _, held in if !held { dragging = nil; origin = nil } }
+    }
+
+    /// Taller to the finger than it looks, so the page keeps its shape.
+    private func jump(_ seconds: Double, _ symbol: String) -> some View {
+        Button { app.nudge(seconds) } label: {
+            Image(systemName: symbol).font(.body.weight(.medium)).frame(width: 52, height: 40).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, -10)
     }
 
     /// Moves by as much as the finger does, so touching the bar never makes the song jump.
@@ -557,10 +593,10 @@ struct QueuePage: View {
                 if let now = app.queue.current, let song = library.song(now.songID) {
                     Section("Now") { SongRow(song: song) { app.togglePlay() } }.listRowBackground(Color.clear)
                 }
-                Section("Up Next") {
+                Section(upNextTitle(next)) {
                     ForEach(next) { row($0) }
                         .onMove { app.queue.moveUpNext(from: $0, to: $1) }
-                        .onDelete { offsets in app.queue.remove(Set(offsets.map { next[$0].id })) }
+                        .onDelete { offsets in remove(Set(offsets.map { next[$0].id })) }
                     if next.isEmpty {
                         Text(app.dj == .running ? "Auto DJ adds more songs as this one ends." : "Nothing else is queued. Swipe a song right anywhere in Mixdeck to add it.")
                             .font(.subheadline).foregroundStyle(.secondary)
@@ -591,10 +627,10 @@ struct QueuePage: View {
         HStack(spacing: Space.xs) {
             Text(count == 0 ? "Queue" : "\(countOfSongs(count)) next").font(.headline).lineLimit(1).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
-            IconButton(title: "Shuffle what’s next", symbol: "shuffle") { app.shuffleQueue(); app.say("Shuffled what’s next") }.disabled(count < 2)
+            IconButton(title: "Shuffle what’s next", symbol: "shuffle") { app.shuffleQueue() }.disabled(count < 2)
             Menu {
                 Button("Save as Playlist", systemImage: "music.note.list") { saveAsPlaylist() }
-                Button("Clear Up Next", systemImage: "trash", role: .destructive) { withAnimation { app.queue.clearUpNext() } }.disabled(count == 0)
+                Button("Clear Up Next", systemImage: "trash", role: .destructive) { withAnimation { app.changeQueue("Cleared what’s next") { $0.clearUpNext() } } }.disabled(count == 0)
             } label: { Image(systemName: "ellipsis").controlTarget() }
                 .accessibilityLabel("Queue options").disabled(app.queue.items.isEmpty)
             Button { withAnimation { editing = editing.isEditing ? .inactive : .active } } label: {
@@ -609,8 +645,14 @@ struct QueuePage: View {
     private func row(_ item: QueueItem) -> some View {
         SongRow(song: library.songOrUnknown(item.songID), note: sectionName(item)) { app.jump(to: item) }
             .swipeActions(edge: .trailing) {
-                Button("Delete", systemImage: "trash", role: .destructive) { app.queue.remove([item.id]) }
+                Button("Delete", systemImage: "trash", role: .destructive) { remove([item.id]) }
             }
+    }
+
+    private func remove(_ ids: Set<UUID>) { app.changeQueue("Removed from the queue") { $0.remove(ids) } }
+    private func upNextTitle(_ next: [QueueItem]) -> String {
+        let seconds = next.reduce(0.0) { $0 + (library.song($1.songID)?.plannedDuration ?? 0) }
+        return next.isEmpty ? "Up Next" : "Up Next · \(spokenLength(seconds))"
     }
 
     private func sectionName(_ item: QueueItem) -> String? {
@@ -636,6 +678,17 @@ private struct LyricsPage: View {
     @Environment(AppModel.self) private var app
     @State private var phase = Phase.loading
     @State private var attempt = 0
+    @State private var translating = false
+    /// 0 small, 1 normal, 2 large.
+    @AppStorage("lyricsSize") private var size = 1
+
+    private var words: String? {
+        switch phase {
+        case .ready(.plain(let text)): text
+        case .ready(.synced(let lines)): lines.map(\.text).joined(separator: "\n")
+        default: nil
+        }
+    }
 
     var body: some View {
         Group {
@@ -663,17 +716,19 @@ private struct LyricsPage: View {
             case .ready(.plain(let text)):
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.xl) {
-                        Text(text).font(.title3.weight(.medium)).lineSpacing(6)
+                        Text(text).font((size == 0 ? Font.body : size == 1 ? .title3 : .title).weight(.medium)).lineSpacing(6).textSelection(.enabled)
                         Text("Lyrics from LRCLIB").font(.footnote).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(Space.margin)
                 }
             case .ready(.synced(let lines)):
-                SyncedLyrics(song: song, lines: lines)
+                SyncedLyrics(song: song, lines: lines, font: size == 0 ? .title3 : size == 1 ? .title2 : .largeTitle)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .topTrailing) { if let words { options(words) } }
+        .modifier(Translator(isPresented: $translating, text: words ?? ""))
         .task(id: "\(song.id)\(song.title)\(song.artist)\(attempt)") {
             phase = .loading
             do {
@@ -684,11 +739,35 @@ private struct LyricsPage: View {
             }
         }
     }
+
+    private func options(_ words: String) -> some View {
+        Menu {
+            if Translator.isAvailable { Button("Translate", systemImage: "translate") { translating = true } }
+            Button("Share Lyrics", systemImage: "square.and.arrow.up") { openShareSheet("\(song.title)\n\(song.artist)\n\n\(words)", in: app) }
+            Button("Copy Lyrics", systemImage: "doc.on.doc") { UIPasteboard.general.string = words; app.say("Lyrics copied") }
+            Picker("Text Size", selection: $size) { Text("Small").tag(0); Text("Normal").tag(1); Text("Large").tag(2) }.pickerStyle(.menu)
+        } label: {
+            Image(systemName: "ellipsis").font(.body.weight(.semibold)).frame(width: 36, height: 36).background(.thinMaterial, in: .circle).controlTarget()
+        }
+        .accessibilityLabel("Lyrics options")
+        .padding(.trailing, Space.m)
+    }
+}
+
+/// Apple's own translation sheet, on iPhones that have it.
+private struct Translator: ViewModifier {
+    @Binding var isPresented: Bool
+    let text: String
+    static var isAvailable: Bool { if #available(iOS 17.4, *) { return true } else { return false } }
+    func body(content: Content) -> some View {
+        if #available(iOS 17.4, *) { content.translationPresentation(isPresented: $isPresented, text: text) } else { content }
+    }
 }
 
 private struct SyncedLyrics: View {
     let song: Song
     let lines: [LyricLine]
+    let font: Font
     @Environment(Library.self) private var library
     @Environment(WebPlayer.self) private var player
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -717,7 +796,7 @@ private struct SyncedLyrics: View {
     private func lineButton(_ line: LyricLine) -> some View {
         let isOn = line.id == current
         return Button { player.seek(to: max(0, line.time + song.lyricsOffset)) } label: {
-            Text(line.text.isEmpty ? "♪" : line.text).font(.title2.bold()).multilineTextAlignment(.leading)
+            Text(line.text.isEmpty ? "♪" : line.text).font(font.bold()).multilineTextAlignment(.leading)
                 .foregroundStyle(isOn ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                 .opacity(isOn ? 1 : 0.75)
                 .frame(maxWidth: .infinity, alignment: .leading)

@@ -11,6 +11,7 @@ struct AutoDJView: View {
         List {
             // Out of the way while a set is planned or playing, so its songs come first.
             if app.dj == .off {
+                Section { VibeBox().listRowInsets(EdgeInsets()).listRowBackground(Color.clear) }
                 Section {
                     Toggle("Mix on any song", isOn: $app.isMixing).tint(.dj)
                     Button("Mix Settings", systemImage: "slider.horizontal.3") { app.open(.mixes) }

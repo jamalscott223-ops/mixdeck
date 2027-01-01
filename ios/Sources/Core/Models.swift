@@ -73,8 +73,14 @@ struct Playlist: Codable, Identifiable, Hashable {
     /// Where it was imported from, such as "Spotify".
     var source: String?
     var sourceURL: URL?
+    var isPinned = false
+    var folder: String?
+    /// The user's own words about it.
+    var note: String?
+    /// The file of a picture the user chose.
+    var cover: String?
 
-    enum CodingKeys: String, CodingKey { case id, name, songIDs, createdAt, source, sourceURL }
+    enum CodingKeys: String, CodingKey { case id, name, songIDs, createdAt, source, sourceURL, isPinned, folder, note, cover }
 }
 
 struct DJSection: Codable, Identifiable, Hashable {
@@ -252,6 +258,10 @@ extension Playlist {
         createdAt = r.value(.createdAt, or: Date())
         source = r.maybe(.source)
         sourceURL = r.maybe(.sourceURL)
+        isPinned = r.value(.isPinned, or: false)
+        folder = r.maybe(.folder)
+        note = r.maybe(.note)
+        cover = r.maybe(.cover)
     }
 }
 

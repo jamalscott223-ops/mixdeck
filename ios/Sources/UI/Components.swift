@@ -171,10 +171,14 @@ struct Artwork: View {
 /// A square playlist cover made of up to four songs.
 struct Cover: View {
     let songs: [Song]
+    /// The file of a picture the user chose instead.
+    var picture: String? = nil
     let width: CGFloat
     var body: some View {
         Group {
-            if songs.count >= 4 {
+            if let image = picture.flatMap({ CoverStore.image($0) }) {
+                Image(uiImage: image).resizable().scaledToFill().frame(width: width, height: width)
+            } else if songs.count >= 4 {
                 Grid(horizontalSpacing: 0, verticalSpacing: 0) {
                     GridRow { tile(songs[0], width / 2); tile(songs[1], width / 2) }
                     GridRow { tile(songs[2], width / 2); tile(songs[3], width / 2) }
@@ -424,6 +428,8 @@ struct SongActions {
     func copyLink() { UIPasteboard.general.url = song.watchURL; app.say("Link copied") }
 
     func share() { openShareSheet(song.watchURL, in: app) }
+    func snooze() { app.snooze(song) }
+    func block() { keep(); app.block(artistOf: song) }
 }
 
 /// The same actions as a system menu.
@@ -468,7 +474,7 @@ struct SongMenu: View {
 /// while that is showing, because the video is drawn on top of the page.
 @MainActor @Observable
 final class Panels {
-    enum Kind: Equatable { case song(Song, playlist: UUID?), sleep }
+    enum Kind: Equatable { case song(Song, playlist: UUID?), sleep, speed }
     private(set) var current: Kind?
 
     func show(_ kind: Kind) {
@@ -510,6 +516,7 @@ struct PanelHost: View {
             switch kind {
             case .song(let song, let playlist): SongPanel(song: song, playlist: playlist)
             case .sleep: SleepPanel()
+            case .speed: SpeedPanel()
             }
         }
         .frame(maxWidth: .infinity)
@@ -614,6 +621,10 @@ private struct SongPanel: View {
         if !live.artist.isEmpty { PanelRow(title: "Go to Artist", symbol: "music.mic", action: run { $0.openArtist() }) }
         PanelRow(title: "Song Details", symbol: "info.circle", action: run { $0.showDetails() })
         PanelRow(title: "Copy Link", symbol: "link", action: run { $0.copyLink() })
+        PanelRow(title: "Snooze for 30 Days", symbol: "moon.zzz", action: run { $0.snooze() })
+        if !live.artist.isEmpty, !library.data.isBlocked(artist: live.artist) {
+            PanelRow(title: "Never Pick \(MusicBrainz.mainArtist(live.artist))", symbol: "nosign", action: run { $0.block() })
+        }
         if let playlist {
             PanelRow(title: "Remove from Playlist", symbol: "minus.circle", role: .destructive, action: run { $0.remove(from: playlist) })
         }
@@ -645,9 +656,36 @@ private struct SongPanel: View {
     }
 }
 
+/// How fast the song plays.
+private struct SpeedPanel: View {
+    @Environment(WebPlayer.self) private var player
+    @Environment(Panels.self) private var panels
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Playback Speed").font(.headline)
+                Spacer(minLength: 0)
+                IconButton(title: "Close Options", symbol: "xmark") { panels.close() }.foregroundStyle(.secondary)
+            }
+            .padding(.leading, Space.margin).padding(.trailing, Space.s).padding(.vertical, Space.m)
+            Divider()
+            VStack(spacing: 0) {
+                ForEach(WebPlayer.rates, id: \.self) { rate in
+                    PanelRow(title: rate == 1 ? "Normal" : "\(rate.formatted())×", symbol: "gauge.with.dots.needle.50percent", isOn: player.rate == rate) {
+                        player.setRate(rate)
+                        panels.close()
+                    }
+                }
+            }
+            .padding(.vertical, Space.xs)
+        }
+    }
+}
+
 private struct SleepPanel: View {
     @Environment(AppModel.self) private var app
     @Environment(Panels.self) private var panels
+    @AppStorage("sleepMinutes") private var minutes = 90
 
     var body: some View {
         VStack(spacing: 0) {
@@ -682,6 +720,10 @@ private struct SleepPanel: View {
             ForEach([15, 30, 45, 60], id: \.self) { m in
                 PanelRow(title: "In \(m) minutes", symbol: "clock") { choose(.at(Date().addingTimeInterval(Double(m) * 60))) }
             }
+            HStack(spacing: 0) {
+                PanelRow(title: "In \(minutes) minutes", symbol: "slider.horizontal.3") { choose(.at(Date().addingTimeInterval(Double(minutes) * 60))) }
+                Stepper("Your own time", value: $minutes, in: 5...720, step: 5).labelsHidden().padding(.trailing, Space.margin)
+            }
             PanelRow(title: "At the end of this song", symbol: "music.note", isOn: app.sleep == .endOfSong) { choose(.endOfSong) }
             if app.sleep != nil { PanelRow(title: "Turn Off", symbol: "moon.zzz", role: .destructive) { choose(nil) } }
         }
@@ -699,17 +741,22 @@ struct ToastView: View {
     var body: some View {
         Group {
             if let text = app.toast {
-                Text(text).font(.subheadline.weight(.medium)).multilineTextAlignment(.center)
+                HStack(spacing: Space.m) {
+                    Text(text).font(.subheadline.weight(.medium)).multilineTextAlignment(.center)
+                        .accessibilityHidden(true)   // announced when it appears
+                    if app.undo != nil {
+                        Button("Undo") { withAnimation { app.undoLast() } }.font(.subheadline.weight(.bold)).foregroundStyle(.accent).frame(minHeight: 32)
+                    }
+                }
                     .padding(.horizontal, 18).padding(.vertical, 11)
                     .background(.thickMaterial, in: .rect(cornerRadius: 20))
                     .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
                     .padding(.horizontal, Space.xl).padding(.bottom, Space.m)
                     .transition(.opacity)
-                    .accessibilityHidden(true)   // announced when it appears
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: app.toast)
-        .allowsHitTesting(false)
+        .allowsHitTesting(app.undo != nil)
     }
 }
 

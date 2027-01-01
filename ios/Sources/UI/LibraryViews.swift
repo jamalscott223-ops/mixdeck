@@ -26,6 +26,7 @@ struct LibraryView: View {
     @State private var deleting: Playlist?
     @State private var deletingSmart: SmartPlaylist?
     @State private var discarding: ImportJob?
+    @State private var prompt: PlaylistPrompt?
 
     private var isNew: Bool { library.data.library.isEmpty && library.data.playlists.isEmpty && library.data.imports.isEmpty }
 
@@ -33,6 +34,7 @@ struct LibraryView: View {
         list
             .navigationTitle("Library")
             .toolbar { toolbar }
+            .modifier(PlaylistPrompts(prompt: $prompt))
             .alert("New Playlist", isPresented: $naming) {
                 TextField("Name", text: $name)
                 Button("Cancel", role: .cancel) {}
@@ -129,6 +131,7 @@ struct LibraryView: View {
     private var collections: some View {
         Section("Your Music") {
             link(.songs, "Songs", "music.note", count: library.data.library.count)
+            link(.artists, "Artists and Genres", "music.mic", count: nil)
             link(.liked, "Liked", "heart", count: library.liked.count)
             link(.history, "History", "clock", count: nil)
             link(.stats, "Your Stats", "chart.bar", count: nil)
@@ -148,7 +151,8 @@ struct LibraryView: View {
     private var shownPlaylists: [Playlist] {
         let q = find.trimmingCharacters(in: .whitespaces)
         let all = library.data.playlists
-        return sort.sorted(q.isEmpty ? all : all.filter { $0.name.localizedStandardContains(q) })
+        let list = sort.sorted(q.isEmpty ? all : all.filter { $0.name.localizedStandardContains(q) })
+        return list.filter(\.isPinned) + list.filter { !$0.isPinned }
     }
 
     private var playlists: some View {
@@ -172,7 +176,18 @@ struct LibraryView: View {
             } else if shown.isEmpty {
                 Text("No playlist has “\(find)” in its name.").foregroundStyle(.secondary)
             }
-            ForEach(shown) { p in playlistLink(p) }
+            // Pinned playlists stay at the top, also those in a folder. A search looks through everything.
+            ForEach(shown.filter { !find.isEmpty || $0.isPinned || $0.folder == nil }) { p in playlistLink(p) }
+            if find.isEmpty {
+                ForEach(library.folders, id: \.self) { name in
+                    let inside = shown.filter { $0.folder == name && !$0.isPinned }
+                    if !inside.isEmpty {
+                        DisclosureGroup { ForEach(inside) { p in playlistLink(p) } } label: {
+                            Label { Text(name) } icon: { Image(systemName: "folder").foregroundStyle(.accent) }.frame(minHeight: 44)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -186,12 +201,14 @@ struct LibraryView: View {
             }
             .swipeActions(edge: .leading) {
                 Button("Queue", systemImage: "text.append") { app.addToQueue(p.songIDs) }.tint(.accent).disabled(p.songIDs.isEmpty)
+                Button(p.isPinned ? "Unpin" : "Pin", systemImage: p.isPinned ? "pin.slash" : "pin") { library.editPlaylist(p.id) { $0.isPinned.toggle() } }.tint(.dj)
             }
             .contextMenu {
                 Button("Play", systemImage: "play") { app.play(p.songIDs) }.disabled(p.songIDs.isEmpty)
                 Button("Shuffle", systemImage: "shuffle") { app.play(p.songIDs, shuffled: true) }.disabled(p.songIDs.isEmpty)
                 Button("Add to Queue", systemImage: "text.append") { app.addToQueue(p.songIDs) }.disabled(p.songIDs.isEmpty)
                 Button("Rename", systemImage: "pencil") { rename(p) }
+                PlaylistTools(playlist: p, prompt: $prompt)
                 Button("Delete Playlist", systemImage: "trash", role: .destructive) { deleting = p }
             }
     }
@@ -238,9 +255,12 @@ private struct PlaylistRow: View {
     @Environment(Library.self) private var library
     var body: some View {
         HStack(spacing: 12) {
-            Cover(songs: library.songs(Array(playlist.songIDs.prefix(4))), width: 64)
+            Cover(songs: library.songs(Array(playlist.songIDs.prefix(4))), picture: playlist.cover, width: 64)
             VStack(alignment: .leading, spacing: 2) {
-                Text(playlist.name).fontWeight(.medium).lineLimit(2)
+                HStack(spacing: Space.xs) {
+                    Text(playlist.name).fontWeight(.medium).lineLimit(2)
+                    if playlist.isPinned { Image(systemName: "pin.fill").font(.caption).foregroundStyle(.accent).accessibilityLabel("Pinned") }
+                }
                 Text([countOfSongs(playlist.songIDs.count), playlist.source].compactMap { $0 }.joined(separator: " · "))
                     .font(.subheadline).foregroundStyle(.secondary)
             }
@@ -278,7 +298,7 @@ struct ImportJobRow: View {
 
 /// Ways to look at a list of songs. Sorting never changes the saved order.
 enum SongSort: String, CaseIterable, Identifiable {
-    case standard, title, artist, plays
+    case standard, title, artist, plays, recent, length
     var id: Self { self }
     func label(standard name: String) -> String {
         switch self {
@@ -286,6 +306,8 @@ enum SongSort: String, CaseIterable, Identifiable {
         case .title: "Title"
         case .artist: "Artist"
         case .plays: "Most Played"
+        case .recent: "Last Played"
+        case .length: "Length"
         }
     }
     func inOrder(_ a: Song, _ b: Song) -> Bool {
@@ -294,6 +316,8 @@ enum SongSort: String, CaseIterable, Identifiable {
         case .title: a.title.localizedStandardCompare(b.title) == .orderedAscending
         case .artist: a.artist.localizedStandardCompare(b.artist) == .orderedAscending
         case .plays: a.playCount > b.playCount
+        case .recent: (a.lastPlayed ?? .distantPast) > (b.lastPlayed ?? .distantPast)
+        case .length: (a.duration ?? 0) < (b.duration ?? 0)
         }
     }
 }
@@ -370,6 +394,12 @@ struct SongsView: View {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 SortMenu(sort: $sort, standard: kind == .history ? "Recently Played" : "Recently Added").pickerStyle(.inline)
+                Button("Save as Playlist", systemImage: "music.note.list") {
+                    let ids = shown.map(\.id)
+                    library.save(ids)
+                    app.open(.playlist(library.createPlaylist(text.isEmpty ? title : text, songs: ids)))
+                }
+                .disabled(shown.isEmpty)
                 if kind == .history { Button("Clear History", systemImage: "trash", role: .destructive) { clearing = true }.disabled(source.isEmpty) }
             } label: { Image(systemName: "arrow.up.arrow.down") }
             .accessibilityLabel("Sort")

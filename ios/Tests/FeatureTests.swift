@@ -833,3 +833,126 @@ final class AutoDJTests: XCTestCase {
         XCTAssertEqual(library.data.playlists.count, 2)
     }
 }
+
+@MainActor
+final class NewFeatureTests: XCTestCase {
+    func testShuffleSpreadsArtistsAndKeepsEverySong() {
+        var rng = SteadyRNG("test")
+        let songs = (0..<30).map { song("s\($0)", "Artist \($0 % 3)") }
+        let list = Shuffler.order(songs, artist: { $0.artist }, isFresh: { _ in true }, using: &rng)
+        XCTAssertEqual(Set(list.map(\.id)), Set(songs.map(\.id)))
+        XCTAssertEqual(list.count, 30)
+        let repeats = zip(list, list.dropFirst()).filter { $0.artist == $1.artist }.count
+        XCTAssertLessThanOrEqual(repeats, 3, "An artist should hardly ever play twice in a row")
+    }
+
+    func testShufflePlaysFreshSongsOfAnArtistFirst() {
+        var rng = SteadyRNG("fresh")
+        let list = Shuffler.order((0..<10).map { $0 }, artist: { _ in "One" }, isFresh: { $0 >= 5 }, using: &rng)
+        XCTAssertTrue(list.prefix(5).allSatisfy { $0 >= 5 })
+        XCTAssertEqual(Shuffler.order([Int](), artist: { _ in "" }, isFresh: { _ in true }, using: &rng), [])
+    }
+
+    func testDailyMixesStayTheSameForADay() {
+        let songs = (0..<20).map { song("s\($0)", "Artist \($0)", genre: "house", energy: 5, plays: 3) }
+        let now = Date()
+        let plays = (0..<5).flatMap { i in [PlayEvent(songID: "s\(i)", date: now, seconds: 100), PlayEvent(songID: "s\(i)", date: now, seconds: 100)] }
+        let first = ForYou.mixes(songs: songs, plays: plays, taste: Taste(), day: 1, now: now)
+        XCTAssertEqual(first, ForYou.mixes(songs: songs, plays: plays, taste: Taste(), day: 1, now: now))
+        XCTAssertNotEqual(first, ForYou.mixes(songs: songs, plays: plays, taste: Taste(), day: 2, now: now))
+        XCTAssertEqual(first.first?.id, "repeat")
+        XCTAssertEqual(first.first?.songIDs.count, 5)
+        XCTAssertTrue(first.contains { $0.id == "genre house" } && first.contains { $0.id == "energy" })
+        XCTAssertTrue(ForYou.mixes(songs: [], plays: [], taste: Taste(), day: 1).isEmpty)
+    }
+
+    func testUnwantedSongsAreNeverPicked() {
+        let app = makeApp(songs: 20)
+        app.block(artistOf: song("x", "Artist 3 feat. Someone"))
+        app.snooze(song("s4", "Artist 4"))
+        app.setDJ(true)
+        let planned = Set(app.plan.flatMap(\.items).map(\.songID))
+        XCTAssertFalse(planned.isEmpty)
+        XCTAssertTrue(planned.isDisjoint(with: ["s3", "s4"]))
+        app.setDJ(false)
+        app.play(app.library.data.library, shuffled: true)
+        XCTAssertEqual(app.queue.items.count, 18, "Shuffle leaves them out too")
+        app.undoLast()
+        app.play(["s3"])
+        XCTAssertEqual(app.currentSong?.id, "s3", "The user can still play them")
+        XCTAssertFalse(app.library.data.isUnwanted(song("s4", "Artist 4"), now: Date().addingTimeInterval(31 * 86_400)))
+    }
+
+    func testBlockingCanBeUndone() {
+        let app = makeApp(songs: 3)
+        app.block(artistOf: song("s1", "Artist 1"))
+        XCTAssertEqual(app.library.data.blocked, ["Artist 1"])
+        app.undoLast()
+        XCTAssertTrue(app.library.data.blocked.isEmpty)
+        XCTAssertNil(app.toast)
+    }
+
+    func testQueueChangesCanBeUndone() {
+        let app = makeApp(songs: 6)
+        app.play(["s0", "s1", "s2", "s3"])
+        app.changeQueue("Cleared") { $0.clearUpNext() }
+        XCTAssertTrue(app.queue.upNext.isEmpty)
+        app.addToQueue(["s5"])
+        XCTAssertNil(app.undo, "A newer message replaces the offer")
+        app.changeQueue("Cleared") { $0.clearUpNext() }
+        app.undoLast()
+        XCTAssertEqual(app.queue.upNext.map(\.songID), ["s5"])
+        app.play(["s0", "s1", "s2"])
+        app.shuffleQueue()
+        app.undoLast()
+        XCTAssertEqual(app.queue.items.map(\.songID), ["s0", "s1", "s2"])
+    }
+
+    func testPlaylistTools() throws {
+        let library = Library(file: tempFile())
+        library.keep([song("a", "One"), song("b", "Two")])
+        var twin = song("c", "One")
+        twin.title = "Title a"
+        library.keep([twin])
+        let id = library.createPlaylist("Mine", songs: ["a", "b", "a", "c"])
+        XCTAssertEqual(library.removeDuplicates(in: id), 2)
+        XCTAssertEqual(library.playlist(id)?.songIDs, ["a", "b"])
+        library.editPlaylist(id) { $0.isPinned = true; $0.folder = "Gym"; $0.note = "Loud" }
+        library.duplicatePlaylist(id)
+        XCTAssertEqual(library.data.playlists.map(\.name), ["Mine", "Mine Copy"])
+        XCTAssertFalse(library.data.playlists[1].isPinned)
+        XCTAssertEqual(library.folders, ["Gym"])
+        library.createPlaylist("Newer")
+        XCTAssertEqual(library.pinnedFirst.first?.name, "Mine")
+        let saved = try JSONDecoder().decode(Snapshot.self, from: JSONEncoder().encode(library.data))
+        XCTAssertEqual(saved.playlists, library.data.playlists)
+        // A playlist saved by an older version has none of these.
+        let old = try JSONDecoder().decode(Playlist.self, from: Data(#"{"id":"\#(UUID().uuidString)","name":"Old","songIDs":["a"]}"#.utf8))
+        XCTAssertFalse(old.isPinned)
+        XCTAssertNil(old.folder)
+    }
+
+    func testNewAlbumsAreRecentAndNewestFirst() async {
+        let web = FakeWeb { url in
+            url.path.contains("search/artist")
+                ? (200, #"{"data":[{"id":7,"name":"Band","nb_fan":5000}]}"#)
+                : (200, #"{"data":[{"id":1,"title":"Old","release_date":"2020-01-01"},{"id":2,"title":"Single","release_date":"2026-11-01","record_type":"single"},{"id":3,"title":"Album","release_date":"2026-12-01","record_type":"album"},{"id":4,"title":"album","release_date":"2026-12-01","record_type":"album"}]}"#)
+        }
+        let now = ISO8601DateFormatter().date(from: "2026-12-20T12:00:00Z")!
+        let found = await Catalog(send: web.send).newAlbums(by: ["Band"], now: now)
+        XCTAssertEqual(found.map(\.title), ["Album", "Single"])
+        XCTAssertEqual(found.first?.link, "https://www.deezer.com/album/3")
+        XCTAssertEqual(found.last?.detail, "Band · Single")
+    }
+
+    func testStatsKnowGenresAndStreaks() {
+        let now = Date(), day = 86_400.0
+        let songs = ["a": song("a", "One", genre: "House"), "b": song("b", "Two", genre: "house")]
+        let events = [0.0, 1, 2, 5].map { PlayEvent(songID: $0 == 1 ? "b" : "a", date: now.addingTimeInterval(-$0 * day), seconds: 60) }
+        let stats = ListeningStats(events: events, songs: songs, now: now)
+        XCTAssertEqual(stats.topGenres.map(\.name), ["House"])
+        XCTAssertEqual(stats.different, 2)
+        XCTAssertEqual(stats.streak, 3)
+        XCTAssertEqual(ListeningStats(events: [], songs: [:]).streak, 0)
+    }
+}

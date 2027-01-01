@@ -81,7 +81,7 @@ final class MixdeckUITests: XCTestCase {
         tab("Home")
         let card = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Invincible'")).firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 5))
-        if !card.isHittable { app.swipeUp() }
+        for _ in 0..<3 where !card.isHittable { app.swipeUp() }
         card.tap()
         settle()
     }
@@ -139,6 +139,9 @@ final class MixdeckUITests: XCTestCase {
         XCTAssertEqual(mix.value as? String, "On")
         mix.tap()
         XCTAssertEqual(mix.value as? String, "Off")
+        app.buttons["Playback speed"].tap()
+        shot("08c Speed")
+        app.buttons["Close Options"].tap()
         app.segmentedControls.buttons["Queue"].tap()
         XCTAssertTrue(labelled("CONTAINS", "On & On").waitForExistence(timeout: 5), "The queue should list the next song")
         shot("09 Queue")
@@ -163,6 +166,29 @@ final class MixdeckUITests: XCTestCase {
         openNowPlaying("Invincible")
         shot("14 Now Playing large text")
         XCTAssertTrue(app.buttons["Next song"].firstMatch.exists)
+    }
+
+    func testNewPages() {
+        launch()
+        tab("Library")
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'Artists and Genres'")).firstMatch.tap()
+        XCTAssertTrue(labelled("CONTAINS", "Elektronomia").waitForExistence(timeout: 5))
+        shot("31 Artists and genres")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'Your Stats'")).firstMatch.tap()
+        XCTAssertTrue(app.segmentedControls.buttons["All"].waitForExistence(timeout: 5))
+        app.segmentedControls.buttons["All"].tap()
+        shot("32 Stats")
+        tab("Home")
+        for _ in 0..<4 where !app.staticTexts["Made for You"].exists || !app.staticTexts["Made for You"].isHittable { app.swipeUp() }
+        XCTAssertTrue(app.staticTexts["Made for You"].exists, "The sample library is large enough for mixes")
+        shot("33 Made for You")
+        app.buttons["Settings"].firstMatch.tap()
+        let taste = app.buttons["Your Taste"]
+        for _ in 0..<4 where !(taste.exists && taste.isHittable) { app.swipeUp() }
+        taste.tap()
+        XCTAssertTrue(app.navigationBars["Your Taste"].waitForExistence(timeout: 5))
+        shot("34 Your Taste")
     }
 
     // MARK: Auto DJ

@@ -36,6 +36,12 @@ targets:
         GoogleClientID: $(GOOGLE_CLIENT_ID)
         UILaunchScreen: {}
         UIBackgroundModes: [audio]
+        # The app icon's menu. The types are in Intents.swift.
+        UIApplicationShortcutItems:
+          - { UIApplicationShortcutItemType: liked, UIApplicationShortcutItemTitle: Play Liked Songs, UIApplicationShortcutItemIconSymbolName: heart.fill }
+          - { UIApplicationShortcutItemType: shuffle, UIApplicationShortcutItemTitle: Shuffle My Library, UIApplicationShortcutItemIconSymbolName: shuffle }
+          - { UIApplicationShortcutItemType: dj, UIApplicationShortcutItemTitle: Start Auto DJ, UIApplicationShortcutItemIconSymbolName: dial.medium }
+          - { UIApplicationShortcutItemType: search, UIApplicationShortcutItemTitle: Search, UIApplicationShortcutItemIconSymbolName: magnifyingglass }
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         CFBundleURLTypes:
           - CFBundleURLName: app.mixdeck.player

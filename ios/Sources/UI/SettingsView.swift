@@ -150,7 +150,10 @@ private struct TasteSettings: View {
     private var isEmpty: Bool { library.data.taste.isEmpty && !library.data.songs.values.contains { $0.taste != 0 } }
 
     var body: some View {
+        @Bindable var app = app
         Section {
+            NavigationLink("Your Taste", value: AppModel.Route.taste)
+            Toggle("Private Listening", isOn: $app.isPrivate)
             Button("Reset What Auto DJ Learned", role: .destructive) { confirms = true }
                 .disabled(isEmpty)
                 .alert("Reset what Auto DJ learned?", isPresented: $confirms) {
@@ -158,7 +161,7 @@ private struct TasteSettings: View {
                     Button("Reset", role: .destructive) { reset() }
                 } message: { Text("This can’t be undone. Your likes and history stay.") }
         } header: { Text("Auto DJ") } footer: {
-            Text(isEmpty ? "Auto DJ hasn’t learned anything yet. It learns from what you finish, skip and like." : "Forgets what it learned from your listening and from More and Less.")
+            Text("Private Listening keeps what you play out of your history, your stats and what Auto DJ learns. " + (isEmpty ? "Auto DJ hasn’t learned anything yet. It learns from what you finish, skip and like." : "Forgets what it learned from your listening and from More and Less."))
         }
     }
 
@@ -221,8 +224,8 @@ private struct AboutSection: View {
 
     @ViewBuilder private var privacy: some View {
         Text("Mixdeck has no account, ads or tracking of its own. Your library, history and stats stay on this iPhone. It only sends what each service needs:").font(.subheadline)
-        sent("YouTube", "What you type in Search, the titles and artists of imported songs it has to find, and the videos and playlists you open. YouTube’s player may also collect data and use cookies.")
-        sent("Spotify, SoundCloud, Deezer, TIDAL and Musi", "The links you import. SoundCloud also gets your playlist searches, and Deezer your artist searches and the artist Auto DJ or a radio starts from.")
+        sent("YouTube", "What you type in Search, the moods you ask Auto DJ for, the titles and artists of imported songs it has to find, and the videos and playlists you open. YouTube’s player may also collect data and use cookies.")
+        sent("Spotify, SoundCloud, Deezer, TIDAL and Musi", "The links you import. SoundCloud also gets your playlist searches. Deezer gets your artist searches, the artist Auto DJ or a radio starts from, and once a day the artists you follow or play most, for the suggestions on Home.")
         sent("Apple", "Your album searches, your country for the charts, and the Apple Music links you import.")
         sent("Your accounts", "If you sign in to Spotify or Apple Music, you do that on their own website, which keeps you signed in as it would in Safari. YouTube uses Google’s sign-in, and Mixdeck may only look at your playlists. Sign out here to remove it.")
         sent("MusicBrainz", "Artist names from your library, to find genres.")

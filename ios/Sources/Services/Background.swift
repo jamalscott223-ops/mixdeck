@@ -69,14 +69,14 @@ final class LockScreen {
         }
     }
 
-    func show(_ song: Song?, position: Double, duration: Double, isPlaying: Bool) {
+    func show(_ song: Song?, position: Double, duration: Double, isPlaying: Bool, rate: Double = 1) {
         guard let song else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             return
         }
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: song.title, MPMediaItemPropertyArtist: song.artist,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: position, MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: position, MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? rate : 0.0,
         ]
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
         if let artwork, artwork.url == song.thumbnail { info[MPMediaItemPropertyArtwork] = artwork.image } else { load(song.thumbnail) }

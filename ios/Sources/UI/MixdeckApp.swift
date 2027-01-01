@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct MixdeckApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var app = AppModel.shared
     @Environment(\.scenePhase) private var phase
     @AppStorage(Appearance.key) private var appearance = Appearance.dark
@@ -158,6 +159,11 @@ struct RouteView: View {
         case .liked: SongsView(kind: .liked)
         case .history: SongsView(kind: .history)
         case .stats: StatsView()
+        case .artists: ArtistsView()
+        case .artist(let name): GroupView(name: name, isArtist: true)
+        case .genre(let name): GroupView(name: name, isArtist: false)
+        case .forYou(let id): ForYouPage(id: id)
+        case .taste: TastePage()
         case .settings: SettingsView()
         case .importStart: ImportView()
         case .importJob(let id): ImportReview(jobID: id)

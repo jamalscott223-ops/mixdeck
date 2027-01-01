@@ -1,4 +1,15 @@
 - Auto DJ gets to know you: it learns from the songs you finish, skip and like, and picks new music to match. More and Less buttons teach it faster.
+- Tell Auto DJ what you feel like, such as "chill night drive", and it plays it.
+- Home has daily mixes made for you, new songs to discover, and new albums by artists you play or follow.
+- Never pick an artist, snooze a song for 30 days, and see or change what Auto DJ learned under Your Taste. Private Listening keeps it from learning.
+- Artist pages show albums, similar artists and a Follow button. Tap the artist's name on the player to get there.
+- Shuffle spreads artists out and leaves songs you just heard for later.
+- Undo after clearing, shuffling or removing from the queue.
+- Playlists: pin, folders, notes, your own cover, duplicate and remove duplicates. Browse your library by artist or genre.
+- Player: speed, 10 seconds back and ahead, swipe the cover to change songs, and any sleep time.
+- Lyrics: translate, share, copy and text size.
+- Stats for the month and year, top genres, streaks, and a recap picture to share.
+- More Siri actions, and a menu when you hold the app icon.
 - Opens where you left off in the song you last played.
 - A song that is slow to load gets a second try instead of stopping the music.
 - Play goes on to songs you added after the queue ran out, instead of repeating the last one.

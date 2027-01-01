@@ -23,6 +23,7 @@ struct PlaylistView: View {
     @State private var name = ""
     @State private var confirming = false
     @State private var text = ""
+    @State private var prompt: PlaylistPrompt?
 
     private var query: String { text.trimmingCharacters(in: .whitespaces) }
 
@@ -72,6 +73,7 @@ struct PlaylistView: View {
         .navigationTitle(p.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar(p) }
+        .modifier(PlaylistPrompts(prompt: $prompt))
         .alert("Rename Playlist", isPresented: $naming) {
             TextField("Name", text: $name)
             Button("Cancel", role: .cancel) {}
@@ -114,9 +116,11 @@ struct PlaylistView: View {
         library.editPlaylist(id) { $0.songIDs.moveItems(from: source, to: destination) }
     }
     private func remove(_ places: Set<Int>) {
+        let before = library.playlist(id)?.songIDs ?? []
         library.editPlaylist(id) { p in
             p.songIDs = p.songIDs.enumerated().filter { !places.contains($0.offset) }.map(\.element)
         }
+        app.say("Removed \(countOfSongs(places.count))") { library.editPlaylist(id) { $0.songIDs = before } }
     }
 
     private var empty: some View {
@@ -150,6 +154,7 @@ struct PlaylistView: View {
         .disabled(p.songIDs.isEmpty)
         SortMenu(sort: $sort, standard: "Playlist Order").pickerStyle(.menu)
         Button("Rename", systemImage: "character.cursor.ibeam") { name = p.name; naming = true }
+        PlaylistTools(playlist: p, prompt: $prompt)
         Button("Share as Links", systemImage: "square.and.arrow.up") { openShareSheet(shareText(p), in: app) }.disabled(p.songIDs.isEmpty)
         Divider()
         Button("Delete Playlist", systemImage: "trash", role: .destructive) { confirming = true }
@@ -172,12 +177,13 @@ private struct PlaylistHeader: View {
 
     var body: some View {
         VStack(spacing: Space.l) {
-            Cover(songs: library.songs(Array(playlist.songIDs.prefix(4))), width: 240)
+            Cover(songs: library.songs(Array(playlist.songIDs.prefix(4))), picture: playlist.cover, width: 240)
                 .shadow(color: .black.opacity(0.3), radius: 18, y: 8)
             VStack(spacing: 4) {
                 Text(playlist.name).font(.title.bold()).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
                 Text(summary).font(.subheadline).foregroundStyle(.secondary)
                 attribution
+                if let note = playlist.note { Text(note).font(.subheadline).multilineTextAlignment(.center).padding(.top, Space.xs) }
             }
         }
         .frame(maxWidth: .infinity)
@@ -353,13 +359,14 @@ private struct GenreSection: View {
 // MARK: Stats
 
 struct StatsView: View {
-    enum Span: String, CaseIterable, Identifiable { case week = "This Week", all = "All Time"; var id: Self { self } }
+    enum Span: String, CaseIterable, Identifiable { case week = "Week", month = "Month", year = "Year", all = "All"; var id: Self { self } }
     @Environment(AppModel.self) private var app
     @Environment(Library.self) private var library
     @State private var span = Span.week
 
     private var stats: ListeningStats {
-        let start = span == .week ? Calendar.current.dateInterval(of: .weekOfYear, for: Date())?.start : nil
+        let part: Calendar.Component? = span == .week ? .weekOfYear : span == .month ? .month : span == .year ? .year : nil
+        let start = part.flatMap { Calendar.current.dateInterval(of: $0, for: Date())?.start }
         return ListeningStats(events: library.data.plays, songs: library.data.songs, since: start)
     }
 
@@ -369,15 +376,30 @@ struct StatsView: View {
             Picker("Period", selection: $span) { ForEach(Span.allCases) { Text($0.rawValue).tag($0) } }
                 .pickerStyle(.segmented).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             if now.plays == 0 {
-                ContentUnavailableView(span == .week ? "Nothing played this week" : "No listening yet", systemImage: "chart.bar", description: Text("Your top songs and artists show up here after you listen in Mixdeck."))
+                ContentUnavailableView(span == .all ? "No listening yet" : "Nothing played this \(span.rawValue.lowercased())", systemImage: "chart.bar", description: Text("Your top songs and artists show up here after you listen in Mixdeck."))
                     .listRowBackground(Color.clear)
             } else {
                 summary(now)
                 if !now.topSongs.isEmpty { songs(now.topSongs) }
                 if !now.topArtists.isEmpty { artists(now.topArtists) }
+                if !now.topGenres.isEmpty {
+                    Section("Top Genres") { ForEach(Array(now.topGenres.enumerated()), id: \.element.id) { i, entry in RankRow(rank: i + 1, entry: entry) } }
+                }
             }
         }
         .navigationTitle("Your Stats")
+        .toolbar {
+            Button("Share Recap", systemImage: "square.and.arrow.up") { RecapCard.share(recapName, now, in: app) }.disabled(now.plays == 0)
+        }
+    }
+
+    private var recapName: String {
+        switch span {
+        case .week: "Week"
+        case .month: Date().formatted(.dateTime.month(.wide))
+        case .year: Date().formatted(.dateTime.year())
+        case .all: "Life"
+        }
     }
 
     private func summary(_ s: ListeningStats) -> some View {
@@ -388,6 +410,8 @@ struct StatsView: View {
             }
             .padding(.vertical, 4)
             .accessibilityElement(children: .combine)
+            LabeledContent("Different songs", value: s.different.formatted())
+            LabeledContent("Days in a row", value: s.streak.formatted())
         } footer: {
             Text("Tap a song or an artist to play it. Counts only what you play in Mixdeck. It never leaves your iPhone unless you export a backup.")
         }

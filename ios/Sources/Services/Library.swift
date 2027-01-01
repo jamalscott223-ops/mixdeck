@@ -20,9 +20,15 @@ struct Snapshot: Codable {
     var mixes: [DJMix] = DJMix.starters
     /// The ID of the mix in use. Anything unknown means the first.
     var chosenMix = ""
+    /// Artists the user doesn't want Mixdeck to pick.
+    var blocked: [String] = []
+    /// Songs put aside for a while, and until when.
+    var snoozed: [String: Date] = [:]
+    /// Artists whose new albums come first on Home.
+    var followed: [String] = []
 
     enum CodingKeys: String, CodingKey {
-        case version, songs, library, playlists, sections, history, queue, imports, recentSearches, smart, plays, taste, genreChecked, mixes, chosenMix
+        case version, songs, library, playlists, sections, history, queue, imports, recentSearches, smart, plays, taste, genreChecked, mixes, chosenMix, blocked, snoozed, followed
     }
     static let currentVersion = 1
 }
@@ -49,6 +55,9 @@ extension Snapshot {
         genreChecked = Set(r.list(.genreChecked) ?? [])
         mixes = r.list(.mixes) ?? DJMix.starters
         chosenMix = r.value(.chosenMix, or: "")
+        blocked = r.list(.blocked) ?? []
+        snoozed = r.table(.snoozed)
+        followed = r.list(.followed) ?? []
     }
 
     private static func unique(_ ids: [String]) -> [String] {
@@ -63,6 +72,8 @@ extension Snapshot {
         var used = Set(library).union(history).union(playlists.flatMap(\.songIDs)).union(queue.items.map(\.songID)).union(plays.map(\.songID))
         for row in imports.flatMap(\.rows) { used.formUnion([row.chosen?.id, row.kept, row.track.videoID].compactMap { $0 }) }
         var tidy = self
+        tidy.snoozed = snoozed.filter { $0.value > Date() }
+        used.formUnion(tidy.snoozed.keys)
         tidy.songs = songs.filter { used.contains($0.key) || $0.value.liked || $0.value.taste != 0 }
         return tidy
     }
@@ -340,7 +351,33 @@ final class Library {
             p.songIDs += ids.filter { have.insert($0).inserted }
         }
     }
-    func deletePlaylist(_ id: UUID) { data.playlists.removeAll { $0.id == id } }
+    /// A copy right after the original, for trying something out.
+    func duplicatePlaylist(_ id: UUID) {
+        guard let i = data.playlists.firstIndex(where: { $0.id == id }) else { return }
+        var copy = data.playlists[i]
+        copy.id = UUID()
+        copy.name = Self.clean("\(copy.name) Copy", fallback: "Playlist Copy")
+        copy.createdAt = Date()
+        copy.isPinned = false
+        copy.cover = nil   // the picture belongs to the original
+        copy.source = nil
+        copy.sourceURL = nil
+        data.playlists.insert(copy, at: i + 1)
+    }
+    /// Keeps the first of each song. Two uploads of one song count as the same.
+    @discardableResult
+    func removeDuplicates(in id: UUID) -> Int {
+        guard let list = playlist(id) else { return 0 }
+        var seen = Set<String>()
+        let kept = list.songIDs.filter { songID in seen.insert(song(songID).flatMap { Matcher.identity($0) } ?? songID).inserted }
+        editPlaylist(id) { $0.songIDs = kept }
+        return list.songIDs.count - kept.count
+    }
+    /// Names of the folders in use.
+    var folders: [String] { Set(data.playlists.compactMap(\.folder)).sorted { $0.localizedStandardCompare($1) == .orderedAscending } }
+    var pinnedFirst: [Playlist] { data.playlists.filter(\.isPinned) + data.playlists.filter { !$0.isPinned } }
+
+    func deletePlaylist(_ id: UUID) { CoverStore.remove(playlist(id)?.cover); data.playlists.removeAll { $0.id == id } }
 
     static func clean(_ s: String, fallback: String) -> String {
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)

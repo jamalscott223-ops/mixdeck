@@ -70,10 +70,7 @@ struct PlayQueue: Codable, Equatable {
         items = Array(items.prefix(base)) + next
     }
 
-    mutating func shuffleUpNext<G: RandomNumberGenerator>(using rng: inout G) {
-        let base = index.map { $0 + 1 } ?? 0
-        items = Array(items.prefix(base)) + upNext.shuffled(using: &rng)
-    }
+    mutating func replaceUpNext(_ new: [QueueItem]) { items = Array(items.prefix(index.map { $0 + 1 } ?? 0)) + new }
 
     mutating func clearUpNext() { items = Array(items.prefix(index.map { $0 + 1 } ?? 0)) }
 

@@ -11,7 +11,10 @@ struct HomeView: View {
                 if library.data.library.isEmpty { welcome } else {
                     VStack(spacing: Space.m) { shortcuts; quickPicks }.padding(.horizontal, Space.margin)
                 }
+                VibeBox().padding(.horizontal, Space.margin)
                 shelf("Recently Played", library.data.history, all: .history)
+                madeForYou
+                found("New from Your Artists", app.discovery.releases)
                 if !library.data.playlists.isEmpty { playlists }
                 topSongs
                 found("Popular Playlists", app.charts.playlists)
@@ -23,11 +26,25 @@ struct HomeView: View {
         .navigationTitle("Home")
         .toolbar { Button("Settings", systemImage: "gearshape") { app.open(.settings) } }
         .task { await app.loadCharts() }
+        .task(id: library.data.library.count) { app.discovery.load(app) }
+    }
+
+    @ViewBuilder private var madeForYou: some View {
+        let mixes = [app.discovery.fresh].compactMap { $0 } + app.discovery.mixes
+        if !mixes.isEmpty {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                ShelfTitle(title: "Made for You")
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: Space.l) { ForEach(mixes) { mix in MixCard(mix: mix) } }
+                        .padding(.horizontal, Space.margin)
+                }
+            }
+        }
     }
 
     /// Playlists one tap away, in two columns.
     @ViewBuilder private var quickPicks: some View {
-        let liked = library.liked, lists = library.data.playlists.prefix(liked.isEmpty ? 4 : 3)
+        let liked = library.liked, lists = library.pinnedFirst.prefix(liked.isEmpty ? 4 : 3)
         if !lists.isEmpty {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: Space.s)], spacing: Space.s) {
                 if !liked.isEmpty {
@@ -38,7 +55,7 @@ struct HomeView: View {
                     }
                 }
                 ForEach(lists) { p in
-                    QuickPick(title: p.name, open: { app.open(.playlist(p.id)) }) { Cover(songs: library.songs(Array(p.songIDs.prefix(4))), width: 56) }
+                    QuickPick(title: p.name, open: { app.open(.playlist(p.id)) }) { Cover(songs: library.songs(Array(p.songIDs.prefix(4))), picture: p.cover, width: 56) }
                 }
             }
         }
@@ -136,7 +153,7 @@ struct HomeView: View {
             ShelfTitle(title: "Playlists") { app.tab = .library }
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: Space.l) {
-                    ForEach(library.data.playlists.prefix(12)) { p in PlaylistCard(playlist: p) }
+                    ForEach(library.pinnedFirst.prefix(12)) { p in PlaylistCard(playlist: p) }
                 }
                 .padding(.horizontal, Space.margin)
             }
@@ -307,6 +324,22 @@ private struct SongCard: View {
     }
 }
 
+private struct MixCard: View {
+    let mix: ForYouMix
+    @Environment(AppModel.self) private var app
+    @Environment(Library.self) private var library
+    @ScaledMetric(relativeTo: .subheadline) private var scaled: CGFloat = 152
+
+    var body: some View {
+        let width = min(scaled, 240)
+        Button { app.open(.forYou(mix.id)) } label: {
+            Card(title: mix.title, detail: mix.detail, width: width) { Cover(songs: library.songs(Array(mix.songIDs.prefix(4))), width: width) }
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityLabel("\(mix.title), \(mix.detail)")
+    }
+}
+
 private struct PlaylistCard: View {
     let playlist: Playlist
     @Environment(AppModel.self) private var app
@@ -317,7 +350,7 @@ private struct PlaylistCard: View {
         let width = min(scaled, 240)
         Button { app.open(.playlist(playlist.id)) } label: {
             Card(title: playlist.name, detail: countOfSongs(playlist.songIDs.count), width: width) {
-                Cover(songs: library.songs(Array(playlist.songIDs.prefix(4))), width: width)
+                Cover(songs: library.songs(Array(playlist.songIDs.prefix(4))), picture: playlist.cover, width: width)
             }
         }
         .buttonStyle(PressStyle())
@@ -782,6 +815,8 @@ struct FoundListPage: View {
     @State private var ids: [String] = []
     @State private var problem: AppError?
     @State private var attempt = 0
+    @State private var albums: [FoundList] = []
+    @State private var similar: [FoundList] = []
 
     private var isArtist: Bool { item.detail == "Artist" }
     /// The playlist this was saved as, also when that was on an earlier visit.
@@ -803,11 +838,37 @@ struct FoundListPage: View {
                     SongRow(song: song) { app.play(ids, startingAt: i) }
                 }
             }
+            shelf("Albums", albums)
+            shelf("Fans Also Like", similar)
         }
         .listStyle(.plain)
         .navigationTitle(item.title)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: attempt) { await load() }
+        .task {
+            guard isArtist, albums.isEmpty, similar.isEmpty else { return }
+            let more = await Catalog(send: app.importer.send).more(about: item)
+            if !Task.isCancelled { albums = more.albums; similar = more.similar }
+        }
+    }
+
+    @ViewBuilder private func shelf(_ title: String, _ lists: [FoundList]) -> some View {
+        if !lists.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                ShelfTitle(title: title)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: Space.l) { ForEach(lists) { FoundCard(item: $0) } }.padding(.horizontal, Space.margin)
+                }
+            }
+            .listRowInsets(EdgeInsets(top: Space.m, leading: 0, bottom: Space.m, trailing: 0))
+            .listRowSeparator(.hidden)
+        }
+    }
+
+    private var isFollowed: Bool { library.data.followed.contains(item.title) }
+    private func follow() {
+        if isFollowed { library.data.followed.removeAll { $0 == item.title } } else { library.data.followed.append(item.title) }
+        app.say(isFollowed ? "New music by \(item.title) shows up on Home" : "No longer following \(item.title)")
     }
 
     private var header: some View {
@@ -827,6 +888,10 @@ struct FoundListPage: View {
             }
             .buttonStyle(.borderless)
             .disabled(ids.isEmpty)
+            if isArtist {
+                Button(action: follow) { Label(isFollowed ? "Following" : "Follow", systemImage: isFollowed ? "bell.fill" : "bell").controlTarget() }
+                    .buttonStyle(.borderless)
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, Space.s)

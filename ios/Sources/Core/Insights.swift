@@ -7,16 +7,31 @@ struct ListeningStats: Equatable {
     var plays = 0
     var topSongs: [Entry] = []
     var topArtists: [Entry] = []
+    var topGenres: [Entry] = []
+    /// How many different songs were played.
+    var different = 0
+    /// Days in a row with music, up to today or yesterday.
+    var streak = 0
 
-    init(events: [PlayEvent], songs: [String: Song], since: Date? = nil) {
+    init(events: [PlayEvent], songs: [String: Song], since: Date? = nil, now: Date = Date()) {
         let used = events.filter { e in since.map { e.date >= $0 } ?? true }
         seconds = used.reduce(0) { $0 + $1.seconds }
         plays = used.count
+        different = Set(used.map(\.songID)).count
+        let calendar = Calendar.current, days = Set(events.map { calendar.startOfDay(for: $0.date) })
+        var day = calendar.startOfDay(for: now)
+        if !days.contains(day) { day = calendar.date(byAdding: .day, value: -1, to: day) ?? day }
+        while days.contains(day), let before = calendar.date(byAdding: .day, value: -1, to: day) { streak += 1; day = before }
+        var byGenre: [String: (Int, Double)] = [:]
         var bySong: [String: (Int, Double)] = [:], byArtist: [String: (String, Int, Double)] = [:]
         for e in used {
             guard let s = songs[e.songID] else { continue }
             let a = bySong[e.songID] ?? (0, 0)
             bySong[e.songID] = (a.0 + 1, a.1 + e.seconds)
+            if let genre = s.genre?.lowercased(), !genre.isEmpty {
+                let g = byGenre[genre] ?? (0, 0)
+                byGenre[genre] = (g.0 + 1, g.1 + e.seconds)
+            }
             guard !s.artist.isEmpty else { continue }
             let key = s.artist.lowercased()
             let b = byArtist[key] ?? (s.artist, 0, 0)
@@ -30,6 +45,7 @@ struct ListeningStats: Equatable {
             return Array(sorted.prefix(10))
         }
         topSongs = ranked(bySong.map { Entry(id: $0.key, name: songs[$0.key]?.title ?? "", detail: songs[$0.key]?.artist ?? "", plays: $0.value.0, seconds: $0.value.1) })
+        topGenres = Array(ranked(byGenre.map { Entry(id: $0.key, name: $0.key.capitalized, detail: "", plays: $0.value.0, seconds: $0.value.1) }).prefix(5))
         topArtists = ranked(byArtist.map { Entry(id: $0.key, name: $0.value.0, detail: "", plays: $0.value.1, seconds: $0.value.2) })
     }
 }

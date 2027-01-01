@@ -15,6 +15,10 @@ final class WebPlayer: NSObject {
     /// True when iOS wants a tap on the video before it will start.
     private(set) var needsTap = false
 
+    /// How fast songs play. Goes back to normal when the app is opened again.
+    private(set) var rate = 1.0
+    static let rates = [0.75, 1, 1.25, 1.5, 2]
+
     @ObservationIgnored var onEnded: () -> Void = {}
     @ObservationIgnored var onStatus: () -> Void = {}
     /// Called when YouTube refuses the video. `permanent` means it will never play here.
@@ -118,6 +122,11 @@ final class WebPlayer: NSObject {
         jump = (to: seconds, until: Date().addingTimeInterval(1.5))
         run("seekTo(\(seconds),true)")
     }
+    func setRate(_ new: Double) {
+        rate = new
+        run("setPlaybackRate(\(new))")
+        onStatus()
+    }
     func stop() { watchdog?.cancel(); run("stopVideo()"); needsTap = false; videoID = nil; status = .idle; position = 0; duration = 0 }
 
     private func run(_ call: String) { script("p.\(call)") }
@@ -171,7 +180,9 @@ final class WebPlayer: NSObject {
             if isPlaying { needsTap = true }
         case "state":
             switch Int(value) {
-            case 1: watchdog?.cancel(); needsTap = false; status = .playing
+            case 1:
+                watchdog?.cancel(); needsTap = false; status = .playing
+                if rate != 1 { run("setPlaybackRate(\(rate))") }   // YouTube forgets it with every video
             case 2: if status == .playing || status == .loading { status = .paused }
             case 3: if status == .playing || status == .ended { status = .loading }
             case 0: if status == .playing || status == .loading { status = .ended; onEnded() }

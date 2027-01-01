@@ -57,7 +57,7 @@ final class QueueTests: XCTestCase {
         XCTAssertNil(q.advance(automatic: false))
         XCTAssertNil(q.goBack())
         XCTAssertNil(q.jump(to: UUID()))
-        q.shuffleUpNext(using: &rng)
+        q.replaceUpNext(q.upNext.shuffled(using: &rng))
         q.moveUpNext(from: IndexSet(integer: 0), to: 1)
         q.remove([UUID()])
         q.clearUpNext()
@@ -77,7 +77,7 @@ final class QueueTests: XCTestCase {
         var q = PlayQueue()
         q.play(["a"])
         let before = q
-        q.shuffleUpNext(using: &rng)
+        q.replaceUpNext(q.upNext.shuffled(using: &rng))
         q.moveUpNext(from: IndexSet(integer: 0), to: 5)
         q.remove(Set(q.items.map(\.id)))
         q.clearUpNext()
@@ -117,7 +117,7 @@ final class QueueTests: XCTestCase {
         var q = PlayQueue()
         let ids = (0..<50).map { "s\($0)" }
         q.play(ids, startingAt: 10)
-        q.shuffleUpNext(using: &rng)
+        q.replaceUpNext(q.upNext.shuffled(using: &rng))
         XCTAssertEqual(q.items.prefix(11).map(\.songID), Array(ids.prefix(11)))
         XCTAssertNotEqual(q.items.map(\.songID), ids)
         XCTAssertEqual(Set(q.items.map(\.songID)), Set(ids))

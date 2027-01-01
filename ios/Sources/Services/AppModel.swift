@@ -13,6 +13,7 @@ final class AppModel {
     /// Every screen that can be pushed, from any tab.
     enum Route: Hashable {
         case playlist(UUID), smart(UUID), editSmart(UUID), songs, liked, history, stats, settings
+        case artists, artist(String), genre(String), forYou(String), taste
         case importStart, importJob(UUID), importRow(job: UUID, row: UUID)
         case mixes, sections, section(UUID), addToPlan(UUID), addToPlaylist(UUID), song(String)
         /// An album, playlist or artist found by a search or in the charts.
@@ -36,12 +37,19 @@ final class AppModel {
     let library: Library
     let player: WebPlayer
     let accounts = Accounts()
+    let discovery = Discovery()
     var importer = ImportService()
 
     private(set) var dj: DJState = .off
     /// The planned set, editable until each part is reached.
     var plan: [PlannedBlock] = []
     private(set) var toast: String?
+    /// Takes back what the toast is about.
+    private(set) var undo: (() -> Void)?
+    /// Auto DJ is looking for music that fits the user's words.
+    private(set) var isFindingVibe = false
+    /// Nothing that plays counts for the history, the stats or Auto DJ.
+    var isPrivate = UserDefaults.standard.bool(forKey: "isPrivate") { didSet { UserDefaults.standard.set(isPrivate, forKey: "isPrivate") } }
     var showsNowPlaying = false
     var tab = Tab.home
     var paths: [Tab: [Route]] = [:]
@@ -145,13 +153,33 @@ final class AppModel {
         return seconds
     }
 
-    func say(_ text: String) {
+    func say(_ text: String, undo: (() -> Void)? = nil) {
         toast = text
+        self.undo = undo
         AccessibilityNotification.Announcement(text).post()
         toastTask?.cancel()
         toastTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(3))
-            if !Task.isCancelled { self?.toast = nil }
+            try? await Task.sleep(for: .seconds(undo == nil ? 3 : 6))
+            if !Task.isCancelled { self?.toast = nil; self?.undo = nil }
+        }
+    }
+    func undoLast() {
+        let action = undo
+        toastTask?.cancel()
+        toast = nil
+        undo = nil
+        action?()
+    }
+    /// Changes what is next in a way the user can take back.
+    func changeQueue(_ message: String, _ change: (inout PlayQueue) -> Void) {
+        let before = queue.upNext
+        var new = queue
+        change(&new)
+        queue = new
+        say(message) { [weak self] in
+            guard let self else { return }
+            let gone = Set(self.queue.items.prefix((self.queue.index ?? -1) + 1).map(\.id)), known = Set(before.map(\.id))
+            self.queue.replaceUpNext(before.filter { !gone.contains($0.id) } + self.queue.upNext.filter { !known.contains($0.id) })
         }
     }
 
@@ -183,8 +211,14 @@ final class AppModel {
     func play(_ ids: [String], startingAt i: Int = 0, shuffled: Bool = false) {
         var list = ids
         var start = i
-        if shuffled { list.shuffle(using: &rng); start = 0 }
+        if shuffled {
+            let data = library.data
+            let wanted = list.filter { id in data.songs[id].map { !data.isUnwanted($0) } ?? true }
+            list = mixedUp(wanted.isEmpty ? list : wanted) { $0 }
+            start = 0
+        }
         guard !list.isEmpty else { return }
+        undo = nil   // it would bring back a queue that is gone
         closeListen(skipped: true)
         clearRefusals()
         stopRadio()
@@ -238,7 +272,21 @@ final class AppModel {
     private func retryCurrent() {
         if let song = currentSong, song.unplayable { library.edit(song.id) { $0.unplayable = false } }
     }
-    func shuffleQueue() { queue.shuffleUpNext(using: &rng) }
+    func shuffleQueue() {
+        let next = mixedUp(queue.upNext) { $0.songID }
+        changeQueue("Shuffled what’s next") { $0.replaceUpNext(next) }
+    }
+    private func mixedUp<T>(_ items: [T], _ id: (T) -> String) -> [T] {
+        let songs = library.data.songs, yesterday = Date().addingTimeInterval(-86_400)
+        return Shuffler.order(items, artist: { songs[id($0)].map { MusicBrainz.mainArtist($0.artist).lowercased() } ?? "" },
+                              isFresh: { (songs[id($0)]?.lastPlayed ?? .distantPast) < yesterday }, using: &rng)
+    }
+    /// A few seconds back or ahead.
+    func nudge(_ seconds: Double) {
+        guard player.duration > 0 else { return }
+        player.seek(to: min(max(0, player.position + seconds), max(0, player.duration - 1)))
+        updateLockScreen()
+    }
 
     /// `mixed` is true when Auto DJ goes from one song into the next.
     private func startCurrent(mixed: Bool = false) {
@@ -355,7 +403,7 @@ final class AppModel {
         if player.isPlaying || finding != nil, !awake.isOn, UIApplication.shared.applicationState == .background { enterBackground() }
     }
     private func updateLockScreen() {
-        lockScreen.show(currentSong, position: player.position, duration: player.duration, isPlaying: player.isPlaying || finding != nil)
+        lockScreen.show(currentSong, position: player.position, duration: player.duration, isPlaying: player.isPlaying || finding != nil, rate: player.rate)
     }
 
     /// Carries on when the phone locks or another app opens. iOS pauses a web page's video at that moment, so it is started again.
@@ -405,6 +453,7 @@ final class AppModel {
     private func closeListen(skipped: Bool) {
         guard !counted, player.videoID != nil, let id = loaded, !skipped || (player.position > 5 && heard > 0) else { return }
         counted = true
+        if isPrivate { return }
         let heardEnough = !skipped || player.position > 60 || (player.duration > 0 && player.position > player.duration / 2)
         library.recordPlay(id, counted: heardEnough, seconds: heard)
         if skipped, player.position < 30 { library.edit(id) { $0.skipCount += 1 } }
@@ -485,7 +534,7 @@ final class AppModel {
 
     func replan() {
         let soon = Set(queue.upNext.map(\.songID) + [queue.current?.songID].compactMap { $0 })
-        plan = DJPlanner.plan(sections: library.data.sections, songs: library.librarySongs, avoiding: soon, taste: library.data.taste, using: &rng)
+        plan = DJPlanner.plan(sections: library.data.sections, songs: djSongs, avoiding: soon, taste: library.data.taste, using: &rng)
     }
     var plannedCount: Int { plan.reduce(0) { $0 + $1.items.count } }
 
@@ -526,7 +575,7 @@ final class AppModel {
         var single = plan[b].section
         single.minutes = 3
         let used = Set(plan.flatMap { $0.items.map(\.songID) } + queue.items.map(\.songID))
-        let pick = DJPlanner.plan(sections: [single], songs: library.librarySongs, avoiding: used, taste: library.data.taste, using: &rng).first?.items.first
+        let pick = DJPlanner.plan(sections: [single], songs: djSongs, avoiding: used, taste: library.data.taste, using: &rng).first?.items.first
         guard let pick else { return say("No other song fits this section") }
         plan[b].items[i] = QueueItem(songID: pick.songID, djSection: block)
     }
@@ -541,17 +590,44 @@ final class AppModel {
 
     /// Auto DJ learns from listening: finishing a song counts for its artist, skipping it early counts against.
     private func learn(_ step: Double) {
-        guard let song = loaded.flatMap({ library.song($0) }) else { return }
+        guard !isPrivate, let song = loaded.flatMap({ library.song($0) }) else { return }
         library.data.taste.learn(song, by: step)
         if step < 0 { dropDislikedPicks() }
     }
     private func dropDislikedPicks() {
-        let taste = library.data.taste
-        let bad = queue.upNext.filter { item in item.djSection == DJMix.mark && (library.song(item.songID).map { taste.score($0) <= Self.unwanted } ?? true) }
+        let data = library.data
+        let bad = queue.upNext.filter { item in
+            guard item.djSection != nil, let song = data.songs[item.songID] else { return false }
+            return data.isUnwanted(song) || (item.djSection == DJMix.mark && data.taste.score(song) <= Self.unwanted)
+        }
         if !bad.isEmpty { queue.remove(Set(bad.map(\.id))) }
     }
     /// Auto DJ doesn't play new songs that score this low.
     private static let unwanted = -0.25
+
+    /// The library without what the user put aside.
+    private var djSongs: [Song] {
+        let data = library.data
+        return data.blocked.isEmpty && data.snoozed.isEmpty ? library.librarySongs : library.librarySongs.filter { !data.isUnwanted($0) }
+    }
+
+    func block(artistOf song: Song) {
+        let name = MusicBrainz.mainArtist(song.artist)
+        guard !name.isEmpty, !library.data.isBlocked(artist: name) else { return }
+        library.data.blocked.append(name)
+        leaveOut(song)
+        say("Mixdeck won’t pick \(name)") { [weak self] in self?.library.data.blocked.removeAll { $0 == name } }
+    }
+    func snooze(_ song: Song) {
+        library.keep([song])
+        library.data.snoozed[song.id] = Date().addingTimeInterval(30 * 86_400)
+        leaveOut(song)
+        say("Snoozed for 30 days") { [weak self] in self?.library.data.snoozed[song.id] = nil }
+    }
+    private func leaveOut(_ song: Song) {
+        dropDislikedPicks()
+        if isMixing || dj == .running, currentSong?.id == song.id { skip() }
+    }
 
     func teach(more: Bool) {
         guard let song = currentSong else { return }
@@ -587,7 +663,7 @@ final class AppModel {
         guard dj == .running else { return false }
         let queued = queue.upNext.map(\.songID) + [queue.current?.songID].compactMap { $0 }
         let recent = Set(library.data.history.prefix(min(100, library.data.library.count / 2))).union(queued)
-        let more = DJPlanner.plan(sections: library.data.sections, songs: library.librarySongs, avoiding: recent, taste: library.data.taste, using: &rng)
+        let more = DJPlanner.plan(sections: library.data.sections, songs: djSongs, avoiding: recent, taste: library.data.taste, using: &rng)
         let items = more.flatMap(\.items)
         guard !items.isEmpty else { return false }
         queue.append(items)
@@ -627,12 +703,61 @@ final class AppModel {
                 let tracks = try await SongRadio(send: self.importer.send).tracks(like: song)
                 try Task.checkCancellation()
                 var have = Set(self.queue.items.map(\.songID))
-                self.queue.append(songIDs: self.library.songs(from: tracks).map(\.id).filter { have.insert($0).inserted })
+                let songs = self.library.songs(from: tracks), data = self.library.data
+                self.queue.append(songIDs: songs.filter { !data.isUnwanted($0) && have.insert($0.id).inserted }.map(\.id))
             } catch {
                 guard !(error is CancellationError), !Task.isCancelled else { return }
                 self.addSimilarFromLibrary(to: song)
                 self.say("Similar songs from your library")
             }
+        }
+    }
+
+    /// Songs the user doesn't have yet, near the ones given.
+    func newSongs(like seeds: [Song], avoiding: Set<String>, limit: Int) async -> [Song] {
+        var tracks: [ImportedTrack] = []
+        for seed in seeds { tracks += ((try? await SongRadio(send: importer.send).tracks(like: seed)) ?? []).prefix(15) }
+        if Task.isCancelled { return [] }
+        var have = avoiding
+        let songs = library.songs(from: tracks), data = library.data
+        let new = songs.filter { !$0.unplayable && !data.isUnwanted($0) && have.insert($0.id).inserted }
+        return Array(DJMix.ranked(new, taste: data.taste, using: &rng).prefix(limit))
+    }
+
+    /// Plays what fits the user's own words, such as "chill r&b for a night drive", and lets Auto DJ carry on from there.
+    func playVibe(_ words: String) async {
+        let wish = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !wish.isEmpty, !isFindingVibe else { return }
+        isFindingVibe = true
+        defer { isFindingVibe = false }
+        let lists = (try? await Catalog(send: importer.send).youTubePlaylists("\(wish) songs")) ?? []
+        for list in lists.prefix(4) {
+            guard let link = ImportLink.parse(list.link), let found = try? await importer.fetch(link) else { continue }
+            let songs = library.songs(from: found.tracks), data = library.data
+            // Hour-long videos are whole mixes, not songs.
+            let good = songs.filter { !$0.unplayable && !data.isUnwanted($0) && ($0.duration ?? 200) < 900 }
+            guard good.count >= 5 else { continue }
+            play(DJMix.ranked(good, taste: data.taste, using: &rng).prefix(50).map(\.id))
+            isMixing = true
+            showsNowPlaying = true
+            return
+        }
+        say("Nothing found for “\(wish)”. Try other words.")
+    }
+
+    /// From the app icon's menu or Siri.
+    func run(_ action: QuickAction) {
+        switch action {
+        case .liked:
+            let ids = library.liked.map(\.id)
+            if ids.isEmpty { say("You haven’t liked any songs yet") } else { play(ids, shuffled: true) }
+        case .shuffle:
+            if library.data.library.isEmpty { say("Your library is empty") } else { play(library.data.library, shuffled: true) }
+        case .dj: startDJNow()
+        case .search:
+            showsNowPlaying = false
+            paths[.search] = []
+            tab = .search
         }
     }
 
@@ -699,13 +824,13 @@ final class AppModel {
     /// New songs and the user's own, as the mix asks. Nothing that is queued or was just played, and no artist the user doesn't want.
     private func picks(_ mix: DJMix, new tracks: [ImportedTrack]) -> [QueueItem] {
         let have = Set(queue.items.map(\.songID)).union(library.data.history.prefix(20))
-        let taste = library.data.taste
-        let fresh = library.songs(from: tracks).filter { !have.contains($0.id) && !$0.unplayable && taste.score($0) > Self.unwanted }
+        let found = library.songs(from: tracks), data = library.data, taste = data.taste
+        let fresh = found.filter { !have.contains($0.id) && !$0.unplayable && !data.isUnwanted($0) && taste.score($0) > Self.unwanted }
         let new = DJMix.ranked(fresh, taste: taste, using: &rng).map(\.id)
         var own: [String] = []
         if mix.source != .new || new.isEmpty {
             let section = DJSection(name: "", minutes: 40, energy: mix.energy == 0 ? (currentSong?.energy ?? 3) : mix.energy, genre: mix.genre, familiarity: 0.7)
-            own = DJPlanner.plan(sections: [section], songs: library.librarySongs, avoiding: have, taste: taste, using: &rng).flatMap(\.items).map(\.songID)
+            own = DJPlanner.plan(sections: [section], songs: djSongs, avoiding: have, taste: taste, using: &rng).flatMap(\.items).map(\.songID)
         }
         // A few at a time, so what it learns shows soon.
         return DJMix.alternate(new, own).prefix(5).map { QueueItem(songID: $0, djSection: DJMix.mark) }
@@ -740,7 +865,7 @@ final class AppModel {
             if let a = s.energy, let b = song.energy { c += 1 - Double(abs(a - b)) * 0.4 }
             return c + library.data.taste.score(s) * 0.5
         }
-        let near = library.librarySongs.filter { $0.id != song.id && !$0.unplayable }.map { ($0.id, closeness($0)) }.sorted { $0.1 > $1.1 }
+        let near = djSongs.filter { $0.id != song.id && !$0.unplayable }.map { ($0.id, closeness($0)) }.sorted { $0.1 > $1.1 }
         queue.append(songIDs: near.prefix(15).map(\.0))
     }
 
