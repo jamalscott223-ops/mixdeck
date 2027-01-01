@@ -70,7 +70,7 @@ struct RootView: View {
     /// Now Playing has finished sliding in.
     @State private var pageIsOpen = false
 
-    /// The video is only seen in Now Playing: when the user prefers it to the cover, or when it has to be tapped.
+    /// The video is only seen in Now Playing: when the song has one to watch or the user asked for it, or when it has to be tapped.
     private var showsVideo: Bool {
         app.currentSong != nil && app.showsNowPlaying && pageIsOpen && (app.showsVideo || player.needsTap)
     }

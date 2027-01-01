@@ -19,7 +19,8 @@ final class MixdeckUITests: XCTestCase {
     // MARK: Helpers
 
     private func launch(_ extra: [String] = []) {
-        app.launchArguments = ["-demo", "-sound", "off", "-mainColor", "orange"] + extra   // every test starts without the equalizer, in orange
+        // Every test starts without the equalizer, in orange and with still covers.
+        app.launchArguments = ["-demo", "-sound", "off", "-mainColor", "orange", "-movingCovers", "NO"] + extra
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 20), "The app didn’t open")
     }

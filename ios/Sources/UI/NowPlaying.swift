@@ -62,14 +62,19 @@ struct NowPlayingView: View {
     }
 
     private var videoToggle: some View {
-        Button { app.showsVideo.toggle() } label: {
-            Label(app.showsVideo ? "Image" : "Video", systemImage: app.showsVideo ? "photo" : "play.rectangle")
-                .font(.footnote.weight(.semibold)).lineLimit(1)
-                .padding(.horizontal, Space.m).frame(height: 34)
-                .background(Color.primary.opacity(0.12), in: .capsule)
-                .frame(minHeight: 44).contentShape(.rect)
+        let isFinding = app.findingVideo != nil
+        return Button { app.toggleVideo() } label: {
+            HStack(spacing: 6) {
+                if isFinding { ProgressView().controlSize(.mini) } else { Image(systemName: app.showsVideo ? "photo" : "play.rectangle") }
+                Text(isFinding ? "Finding…" : app.showsVideo ? "Image" : "Video")
+            }
+            .font(.footnote.weight(.semibold)).lineLimit(1)
+            .padding(.horizontal, Space.m).frame(height: 34)
+            .background(Color.primary.opacity(0.12), in: .capsule)
+            .frame(minHeight: 44).contentShape(.rect)
         }
-        .accessibilityLabel(app.showsVideo ? "Show Cover Art" : "Show Video")
+        .disabled(isFinding)
+        .accessibilityLabel(isFinding ? "Finding the Music Video" : app.showsVideo ? "Show Cover Art" : "Show Video")
     }
 
     // MARK: Pages
@@ -325,14 +330,39 @@ private struct PlayerPage: View {
 private struct CoverArt: View {
     let song: Song
     let size: CGFloat
+    @Environment(AppModel.self) private var app
     @Environment(WebPlayer.self) private var player
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        SquareArt(song: song, size: size)
+        Group { if reduceMotion || !app.movingCovers { SquareArt(song: song, size: size) } else { DriftingArt(song: song, size: size) } }
             .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
             .scaleEffect(player.isPlaying || reduceMotion ? 1 : 0.88)
             .animation(reduceMotion ? nil : .spring(duration: 0.4), value: player.isPlaying)
             .frame(maxWidth: .infinity)
+    }
+}
+
+/// The cover zooming and drifting slowly inside its frame. It only moves as the song does, so it rests when the music does, and
+/// it is the only part that redraws for it.
+private struct DriftingArt: View {
+    let song: Song
+    let size: CGFloat
+    @Environment(WebPlayer.self) private var player
+    /// Music heard, without jumps.
+    @State private var time = 0.0
+    var body: some View {
+        let place = CoverDrift.at(time)
+        RemoteImage(url: song.largeThumbnail, iconSize: max(12, size * 0.3), fallback: song.thumbnail)
+            .frame(width: size, height: size)
+            .scaleEffect(CGFloat(place.scale))
+            .offset(x: size * CGFloat(place.x), y: size * CGFloat(place.y))
+            .artworkEdge(radius: SquareArt.radius(for: size))
+            .accessibilityHidden(true)
+            .onChange(of: player.position) { old, new in
+                let step = new - old
+                guard player.status == .playing, step > 0, step < 2 else { return }
+                withAnimation(.linear(duration: 0.5)) { time += step }
+            }
     }
 }
 

@@ -15,6 +15,11 @@ final class WebPlayer: NSObject {
     /// True when iOS wants a tap on the video before it will start.
     private(set) var needsTap = false
 
+    /// Whether the upload that is playing is something to watch. Unknown until its title or its picture tells.
+    private(set) var picture = MusicVideo.Kind.unknown
+    /// The song as iOS should show it outside the app.
+    @ObservationIgnored var card: SongCard? { didSet { if card != oldValue { sendCard() } } }
+
     /// How fast songs play. Goes back to normal when the app is opened again.
     private(set) var rate = 1.0
     static let rates = [0.75, 1, 1.25, 1.5, 2]
@@ -99,7 +104,7 @@ final class WebPlayer: NSObject {
         soundState = mode == .plain ? (sound.isOn || mixes ? .unavailable : .off) : .waiting
         let scripts = webView.configuration.userContentController
         scripts.removeAllUserScripts()
-        for source in [Self.remoteButtons, Self.cloudSpeed] + (mode == .plain ? [] : [SoundScript.source(for: Self.base)]) {
+        for source in FrameScripts.sources(for: Self.base) + [Self.cloudSpeed] + (mode == .plain ? [] : [SoundScript.source(for: Self.base)]) {
             scripts.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         }
         webView.loadHTMLString(Self.page.replacingOccurrences(of: "%MODE%", with: mode.rawValue), baseURL: Self.base)
@@ -121,6 +126,8 @@ final class WebPlayer: NSObject {
         script("equalize([\(sound.active.map { String($0) }.joined(separator: ","))],\(sound.headroom))")
     }
 
+    private func sendCard() { if let json = card?.json { script("present(\(json))") } }
+
     fileprivate static func isSafe(_ id: String) -> Bool {
         !id.isEmpty && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
     }
@@ -136,6 +143,7 @@ final class WebPlayer: NSObject {
         }
         // There is one SoundCloud player, so two of its songs can't overlap.
         let overlap = autoplay && canOverlap && !(SoundCloud.isSong(id) && SoundCloud.isSong(videoID)) ? mix : nil
+        if id != videoID { picture = SoundCloud.isSong(id) ? .picture : .unknown }   // the same video again is no news
         videoID = id
         prepared = nil
         // Going back to the equalizer after a song without it waits until the app is open: a locked phone may not load a page.
@@ -147,6 +155,7 @@ final class WebPlayer: NSObject {
         jump = nil
         status = autoplay ? .loading : .paused
         isFading = false
+        script("named=unsure=''")
         if let overlap {
             script("cross('\(id)',\(start),{style:'\(overlap.style.rawValue)',seconds:\(overlap.seconds),match:\(overlap.matchesBeat)})")
         } else {
@@ -200,7 +209,7 @@ final class WebPlayer: NSObject {
         run("setPlaybackRate(\(new))")
         onStatus()
     }
-    func stop() { watchdog?.cancel(); script("cut()"); run("stopVideo()"); needsTap = false; videoID = nil; status = .idle; position = 0; duration = 0 }
+    func stop() { watchdog?.cancel(); script("cut()"); run("stopVideo()"); needsTap = false; videoID = nil; picture = .unknown; status = .idle; position = 0; duration = 0 }
 
     private func run(_ call: String) { script("p.\(call)") }
     private func script(_ text: String) {
@@ -245,6 +254,7 @@ final class WebPlayer: NSObject {
             ready = true
             script("userRate=\(rate)")
             sendBands()
+            sendCard()
             if let id = videoID { load(id, at: position, autoplay: isPlaying) }
         case "offline":
             pageFailed = true
@@ -255,6 +265,10 @@ final class WebPlayer: NSObject {
             position = value
             onTime(value)
             if let d = body["duration"] as? Double, d > 0, d != duration, let id = videoID { duration = d; onDuration(id, d) }
+        case "about":
+            let told = MusicVideo.kind(title: body["title"] as? String ?? "", channel: body["channel"] as? String ?? "")
+            if told != .unknown { picture = told } else if let id = videoID { script("look('\(id)')") }
+        case "moves": picture = value == 1 ? .video : .picture
         case "blocked":
             if isPlaying { needsTap = true }
         case "state":
@@ -299,16 +313,6 @@ final class WebPlayer: NSObject {
         default: break
         }
     }
-
-    /// iOS may show the video's own lock-screen controls instead of Mixdeck's. This gives those a next and a previous button.
-    private static let remoteButtons = """
-    if (window !== window.top) document.addEventListener('playing', function() {
-      try {
-        navigator.mediaSession.setActionHandler('nexttrack', function() { webkit.messageHandlers.remote.postMessage('next'); });
-        navigator.mediaSession.setActionHandler('previoustrack', function() { webkit.messageHandlers.remote.postMessage('back'); });
-      } catch (e) {}
-    }, true);
-    """
 
     /// SoundCloud's player has no speed setting of its own.
     private static let cloudSpeed = """
@@ -457,6 +461,32 @@ final class WebPlayer: NSObject {
       if (cloud) { var f = document.getElementById('cloud'); f.style.zIndex = active === 2 ? 2 : 0; f.style.pointerEvents = active === 2 ? 'auto' : 'none'; }
       players.forEach(function(one, i) { var frame = document.getElementById('p' + i); if (frame) { frame.style.zIndex = i === active ? 2 : 1; frame.style.pointerEvents = i === active ? 'auto' : 'none'; } });
     }
+
+    // The song as the lock screen, a watch or a car should show it. Frames ask for it when they open and when they start to play.
+    var song = null;
+    function present(s) { song = s; document.querySelectorAll('iframe').forEach(function(frame) { if (frame.contentWindow) frame.contentWindow.postMessage({mixdeckSong: s}, '*'); }); }
+    addEventListener('message', function(e) { if (song && e.data && e.data.mixdeckAsks === 'song') e.source.postMessage({mixdeckSong: song}, '*'); });
+
+    // Says once for each video what it is called. When that doesn't tell whether there is something to watch, the app asks for
+    // a look at the picture.
+    var named = '', unsure = '', looked = 0, looks = 0;
+    function look(id) { unsure = id; looked = looks = 0; }
+    function describe() {
+      if (active === 2 || p.getPlayerState() !== 1) return;
+      var about = p.getVideoData() || {}, id = about.video_id;
+      if (id && id !== named && about.title) { named = id; webkit.messageHandlers.player.postMessage({event: 'about', title: String(about.title), channel: String(about.author || ''), video: id}); }
+      if (!id || id !== unsure || document.hidden || looks > 3 || Date.now() - looked < 20000) return;
+      looked = Date.now(); looks++;
+      var frame = document.getElementById('p' + active);
+      if (frame && frame.contentWindow) frame.contentWindow.postMessage({mixdeckLook: id}, '*');
+    }
+    addEventListener('message', function(e) {
+      var m = e.data && e.data.mixdeckMoves, frame = document.getElementById('p' + active);
+      if (!m || !frame || e.source !== frame.contentWindow || m.id !== unsure || m.id !== current()) return;
+      unsure = '';
+      if (m.moves !== null) say('moves', m.moves ? 1 : 0);
+    });
+
     function tell(i, order) { var frame = document.getElementById('p' + i); if (mode !== 'plain' && frame && frame.contentWindow) frame.contentWindow.postMessage({mixdeckSound: order}, '*'); }
 
     function equalize(bands, room) { players.forEach(function(one, i) { tell(i, {bands: bands, room: room}); }); }
@@ -594,7 +624,7 @@ final class WebPlayer: NSObject {
         if (done === 1) clearInterval(fade);
       }, 100);
     }
-    function tick() { if (p && p.getCurrentTime) say('time', p.getCurrentTime(), p.getDuration()); }
+    function tick() { if (p && p.getCurrentTime) { say('time', p.getCurrentTime(), p.getDuration()); describe(); } }
     setInterval(function() { if (p && p.getPlayerState && p.getPlayerState() === 1) tick(); }, 500);
     var s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; s.onerror = function() { say('offline'); }; document.head.appendChild(s);
     </script></body></html>
