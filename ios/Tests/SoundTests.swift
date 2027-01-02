@@ -49,13 +49,8 @@ final class SoundTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(SoundSettings.self, from: JSONEncoder().encode(sound)), sound)
     }
 
-    func testThreeSlidersStandForTheTen() {
-        var sound = SoundSettings()
-        sound.set(.bass, to: 6)
-        XCTAssertEqual(sound.bands, [6, 6, 6, 6, 0, 0, 0, 0, 0, 0])
-        XCTAssertEqual(sound.gain(of: .bass), 6)
-        XCTAssertEqual(sound.gain(of: .treble), 0)
-        XCTAssertEqual(SoundSettings.Part.allCases.flatMap { Array($0.bands) }, Array(0..<10), "Every band belongs to one slider")
+    func testEasyChoicesArePresets() {
+        for choice in SoundSettings.easy { XCTAssertTrue(SoundSettings.presets.contains { $0.name == choice.preset }, choice.label) }
     }
 
     func testWhenASongMakesWay() {

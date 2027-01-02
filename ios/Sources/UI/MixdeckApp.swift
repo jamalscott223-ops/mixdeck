@@ -80,7 +80,7 @@ struct RootView: View {
 
     /// The video is only seen in Now Playing: when the song has one to watch or the user asked for it, or when it has to be tapped.
     private var showsVideo: Bool {
-        app.currentSong != nil && app.showsNowPlaying && pageIsOpen && (player.needsTap || (app.showsVideo && !isCovered))
+        app.currentSong != nil && app.showsNowPlaying && pageIsOpen && (player.needsTap || (app.showsVideo && (!isCovered || player.adverts > 0)))
     }
 
     /// Tapping the tab that is already open goes back to its first page.
@@ -117,7 +117,7 @@ struct RootView: View {
                 .frame(width: video.width, height: video.height)
                 .clipShape(.rect(cornerRadius: 12))
                 .offset(x: video.minX, y: video.minY)
-                .allowsHitTesting(showsVideo)
+                .allowsHitTesting(showsVideo && player.takesTaps)   // otherwise the tap lands on the picture below, which pauses
                 .accessibilityHidden(!showsVideo)
                 .zIndex(showsVideo ? 2 : -1)
         }

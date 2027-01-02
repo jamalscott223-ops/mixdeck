@@ -46,6 +46,10 @@ final class WebPlayer: NSObject {
     var mixes = false {
         didSet { if mixes != oldValue, mode != wantedMode { soundFailures = 0; plainVideo = nil; reload() } }
     }
+    /// Players that show an advert at the moment.
+    fileprivate(set) var adverts = 0
+    /// YouTube's picture only takes taps when they are needed: to start it, and for adverts.
+    var takesTaps: Bool { needsTap || adverts > 0 || status != .playing }
     /// How the last transition went, in a few words.
     private(set) var lastMix: String?
     /// One song is turning into the next.
@@ -109,6 +113,7 @@ final class WebPlayer: NSObject {
     private func loadPage() {
         ready = false
         pageFailed = false
+        adverts = 0
         mode = wantedMode
         note("Player: \(mode.rawValue), tries failed: \(soundFailures)")
         soundState = mode == .plain ? (sound.isOn || mixes ? .unavailable : .off) : .waiting
@@ -715,6 +720,8 @@ private final class RemoteRelay: NSObject, WKScriptMessageHandler {
         switch message.body as? String {
         case "next": owner?.onRemote(true)
         case "back": owner?.onRemote(false)
+        case "advert": owner?.adverts += 1
+        case "advertOver": owner?.adverts -= 1
         default: break
         }
     }

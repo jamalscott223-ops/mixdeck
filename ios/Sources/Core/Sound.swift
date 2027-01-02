@@ -66,20 +66,8 @@ struct SoundSettings: Codable, Equatable {
         custom = bands
     }
 
-    /// Three sliders that stand for the ten.
-    enum Part: String, CaseIterable, Identifiable {
-        case bass = "Bass", middle = "Middle", treble = "Treble"
-        var id: Self { self }
-        var bands: Range<Int> {
-            switch self {
-            case .bass: 0..<4
-            case .middle: 4..<7
-            case .treble: 7..<10
-            }
-        }
-    }
-    func gain(of part: Part) -> Double { (bands[part.bands].reduce(0, +) / Double(part.bands.count)).rounded() }
-    mutating func set(_ part: Part, to gain: Double) { for band in part.bands { set(band, to: gain) } }
+    /// The few choices of the easy equalizer, each of them a preset.
+    static let easy = [(label: "Normal", preset: "Flat"), (label: "More Bass", preset: "Bass Boost"), (label: "Clear Vocals", preset: "Vocals"), (label: "More Treble", preset: "Treble Boost")]
 
     mutating func save(as name: String) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)

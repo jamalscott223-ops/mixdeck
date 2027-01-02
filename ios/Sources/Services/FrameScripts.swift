@@ -22,8 +22,20 @@ struct PlayingCard: Encodable, Equatable {
 /// Small scripts that run inside YouTube's and SoundCloud's frames. They only listen to Mixdeck's own page.
 enum FrameScripts {
     static func sources(for app: URL) -> [String] {
-        [nowPlaying, motion].map { $0.replacingOccurrences(of: "%APP%", with: "https://" + (app.host ?? "")) }
+        [nowPlaying, motion, adverts].map { $0.replacingOccurrences(of: "%APP%", with: "https://" + (app.host ?? "")) }
     }
+
+    /// Tells when YouTube shows an advert, which has to stay open to taps. Otherwise Mixdeck's own buttons do everything.
+    private static let adverts = #"""
+    (function() {
+      if (window === window.top || window.parent !== window.top || !/(^|\.)youtube(-nocookie)?\.com$/.test(location.hostname)) return;
+      var shown = false;
+      setInterval(function() {
+        var now = !!document.querySelector('.ad-showing');
+        if (now !== shown) { shown = now; webkit.messageHandlers.remote.postMessage(now ? 'advert' : 'advertOver'); }
+      }, 500);
+    })();
+    """#
 
     /// iOS may show the web page's song and buttons instead of Mixdeck's, and a watch or a car shows whatever iOS does. So the
     /// page gets the song's real name and cover, and its next and previous buttons go to Mixdeck. Skipping 10 seconds would

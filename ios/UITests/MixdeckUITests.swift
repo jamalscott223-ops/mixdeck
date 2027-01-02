@@ -261,11 +261,14 @@ final class MixdeckUITests: XCTestCase {
         let equalizer = app.switches["equalizerSwitch"]
         XCTAssertTrue(equalizer.waitForExistence(timeout: 5))
         flip("equalizerSwitch", to: true)
+        let bass = app.buttons["More Bass"]
+        XCTAssertTrue(bass.waitForExistence(timeout: 5), "Turning it on should show the easy choices")
+        bass.tap()
+        shot("35a Easy equalizer")
+        app.segmentedControls.buttons["Advanced"].tap()
         let rock = app.buttons["Rock"]
-        XCTAssertTrue(rock.waitForExistence(timeout: 5), "Turning it on should show the presets")
+        XCTAssertTrue(rock.waitForExistence(timeout: 5), "Advanced should show all presets")
         rock.tap()
-        shot("35a Simple equalizer")
-        labelled("==", "Fine-Tune").tap()
         XCTAssertTrue(app.descendants(matching: .any)["32 hertz"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.descendants(matching: .any)["32 hertz"].value as? String, "5 decibels")
         let crossfade = app.switches["crossfadeSwitch"]

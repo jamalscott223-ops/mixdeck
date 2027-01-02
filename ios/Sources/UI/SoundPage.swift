@@ -4,6 +4,7 @@ import SwiftUI
 struct SoundPage: View {
     @Environment(AppModel.self) private var app
     @Environment(WebPlayer.self) private var player
+    @AppStorage("advancedEqualizer") private var isAdvanced = false
     @State private var names = false
     @State private var name = ""
 
@@ -74,41 +75,54 @@ struct SoundPage: View {
     }
 
     @ViewBuilder private func equalizer(_ sound: SoundSettings) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: Space.s)], spacing: Space.s) {
-            ForEach(SoundSettings.presets + sound.saved) { preset in
-                let isChosen = sound.bands == preset.bands
-                Button { change { $0.bands = preset.bands } } label: {
-                    Text(preset.name).font(.footnote.weight(.medium)).lineLimit(1).minimumScaleFactor(0.7)
-                        .foregroundStyle(isChosen ? AnyShapeStyle(Color(uiColor: .systemBackground)) : AnyShapeStyle(.primary))
-                        .padding(.horizontal, Space.xs).frame(maxWidth: .infinity, minHeight: 40)
-                        .background(isChosen ? Color.primary : Color(uiColor: .tertiarySystemFill), in: .capsule)
-                        .contentShape(.rect)
-                }
-                .accessibilityAddTraits(isChosen ? .isSelected : [])
-                .contextMenu {
-                    if sound.saved.contains(preset) { Button("Delete Preset", systemImage: "trash", role: .destructive) { change { $0.saved.removeAll { $0.name == preset.name } } } }
-                }
+        Picker("Equalizer type", selection: $isAdvanced) { Text("Easy").tag(false); Text("Advanced").tag(true) }.pickerStyle(.segmented).labelsHidden()
+        if isAdvanced { advanced(sound) } else { easy(sound) }
+    }
+
+    @ViewBuilder private func easy(_ sound: SoundSettings) -> some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.s), GridItem(.flexible())], spacing: Space.s) {
+            ForEach(SoundSettings.easy, id: \.label) { choice in
+                if let preset = SoundSettings.presets.first(where: { $0.name == choice.preset }) { chip(choice.label, preset, sound, height: 56) }
             }
         }
         .buttonStyle(PressStyle())
         .padding(.vertical, Space.xs)
-        ForEach(SoundSettings.Part.allCases) { part in
-            HStack(spacing: Space.m) {
-                Text(part.rawValue).frame(width: 64, alignment: .leading).accessibilityHidden(true)
-                Slider(value: Binding(get: { player.sound.gain(of: part) }, set: { new in if new != player.sound.gain(of: part) { change { $0.set(part, to: new) } } }),
-                       in: SoundSettings.range, step: 1) { Text(part.rawValue) }
-                    .accessibilityValue("\(Int(sound.gain(of: part))) decibels")
+        // Something from the advanced side is on, which none of the four shows.
+        if !SoundSettings.easy.contains(where: { $0.preset == sound.presetName }) {
+            Text("Now: \(sound.presetName)").font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    private func chip(_ label: String, _ preset: SoundSettings.Preset, _ sound: SoundSettings, height: CGFloat) -> some View {
+        let isChosen = sound.bands == preset.bands
+        return Button { change { $0.bands = preset.bands } } label: {
+            Text(label).font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.7)
+                .foregroundStyle(isChosen ? AnyShapeStyle(Color(uiColor: .systemBackground)) : AnyShapeStyle(.primary))
+                .padding(.horizontal, Space.s).frame(maxWidth: .infinity, minHeight: height)
+                .background(isChosen ? Color.primary : Color(uiColor: .tertiarySystemFill), in: .rect(cornerRadius: 14))
+                .contentShape(.rect)
+        }
+        .accessibilityAddTraits(isChosen ? .isSelected : [])
+    }
+
+    @ViewBuilder private func advanced(_ sound: SoundSettings) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: Space.s)], spacing: Space.s) {
+            ForEach(SoundSettings.presets + sound.saved) { preset in
+                chip(preset.name, preset, sound, height: 40)
+                    .contextMenu {
+                        if sound.saved.contains(preset) { Button("Delete Preset", systemImage: "trash", role: .destructive) { change { $0.saved.removeAll { $0.name == preset.name } } } }
+                    }
             }
         }
-        DisclosureGroup("Fine-Tune") {
-            HStack(spacing: 0) {
-                ForEach(SoundSettings.frequencies.indices, id: \.self) { i in
-                    BandSlider(hertz: SoundSettings.frequencies[i], gain: Binding(get: { player.sound.bands[i] }, set: { new in change { $0.set(i, to: new) } }))
-                }
+        .buttonStyle(PressStyle())
+        .padding(.vertical, Space.xs)
+        HStack(spacing: 0) {
+            ForEach(SoundSettings.frequencies.indices, id: \.self) { i in
+                BandSlider(hertz: SoundSettings.frequencies[i], gain: Binding(get: { player.sound.bands[i] }, set: { new in change { $0.set(i, to: new) } }))
             }
-            .frame(height: 210)
-            .dynamicTypeSize(...DynamicTypeSize.large)
         }
+        .frame(height: 210)
+        .dynamicTypeSize(...DynamicTypeSize.large)
         HStack {
             Button("Save Preset") { name = ""; names = true }.disabled(sound.presetName != "Custom")
             Spacer()
