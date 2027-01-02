@@ -4,3 +4,8 @@
 - Simpler Auto DJ page, player and equalizer.
 - YouTube's buttons and title no longer show when you pause.
 - Auto DJ stays on until you turn it off, and repeat no longer stops it.
+- Playlists have their own tab. Songs, likes, artists, history and stats are in Library.
+- A cleaner Home that changes with what you listen to.
+- Lyrics move with the song, also when their timing has to be guessed, and are found for more songs.
+- Shuffle is a real switch: green when on, and the old order comes back when you turn it off.
+- Up to 120 frames a second on iPhones that can, and less movement in Low Power Mode.
