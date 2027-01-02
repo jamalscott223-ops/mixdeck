@@ -405,7 +405,7 @@ private struct DJRunning: View {
                 .tint(.dj)
             }
             .padding(.vertical, Space.xs)
-        } footer: { Text("Turning Auto DJ off keeps the queue as it is and stops adding songs.") }
+        } footer: { Text(app.isMixing ? "Turning the set off keeps the queue as it is. Auto DJ goes on after it." : "Turning the set off keeps the queue as it is and stops adding songs.") }
         Section {
             ForEach(next) { row($0) }
                 .onMove { app.queue.moveUpNext(from: $0, to: $1) }

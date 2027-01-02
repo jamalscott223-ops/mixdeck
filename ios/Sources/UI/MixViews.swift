@@ -42,7 +42,7 @@ struct MixBar: View {
 
     private var status: String {
         guard app.isMixing else { return "Tap to keep the music going" }
-        if app.queue.repeatMode != .off { return "Waiting while repeat is on" }
+        if app.queue.repeatMode == .one { return "Repeating this song" }
         guard let next = app.queue.upNext.first else { return "Picks what plays next" }
         return app.library.song(next.songID).map { "Next: \($0.title)" } ?? app.mix.name
     }

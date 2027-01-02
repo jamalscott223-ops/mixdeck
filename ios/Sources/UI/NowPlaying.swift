@@ -440,7 +440,7 @@ private struct Transport: View {
             Spacer(minLength: 0)
             IconButton(title: "Next song", symbol: "forward.fill") { skips += 1; app.skip() }
             Spacer(minLength: 0)
-            Button { app.queue.repeatMode = mode == .off ? .all : mode == .all ? .one : .off } label: {
+            Button { app.changeRepeat() } label: {
                 Image(systemName: mode == .one ? "repeat.1" : "repeat").font(.title3)
                     .foregroundStyle(mode == .off ? AnyShapeStyle(.secondary) : AnyShapeStyle(.accent)).controlTarget()
             }
@@ -608,7 +608,7 @@ struct DJSwitch: View {
     private var status: String {
         if needsSongs { return "Add songs to your library first." }
         return switch app.dj {
-        case .off: "Off. Only you change the queue."
+        case .off: app.isMixing ? "Off. Auto DJ picks what’s next." : "Off. Only you change the queue."
         case .reviewing: "Waiting for you to start the set"
         case .running: "On. Adding songs from your sections."
         }
@@ -616,9 +616,9 @@ struct DJSwitch: View {
 
     private func turn(_ on: Bool) {
         let wasRunning = app.dj == .running
-        app.setDJ(on)
+        if on { app.setDJ(true) } else { app.endSet() }
         if on { app.tab = .dj; app.paths[.dj] = []; app.showsNowPlaying = false }
-        else if wasRunning { app.say("Auto DJ is off. Your queue stays as it is.") }
+        else if wasRunning { app.say(app.isMixing ? "The set is off. Auto DJ goes on." : "Auto DJ is off. Your queue stays as it is.") }
     }
 }
 

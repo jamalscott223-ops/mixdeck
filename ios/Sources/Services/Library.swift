@@ -30,9 +30,11 @@ struct Snapshot: Codable {
     var songMixes: [String: SongMix] = [:]
     /// The user's comments, by song.
     var comments: [String: [SongComment]] = [:]
+    /// A planned set is playing, so it goes on when the app is opened again.
+    var setIsOn = false
 
     enum CodingKeys: String, CodingKey {
-        case version, songs, library, playlists, sections, history, queue, imports, recentSearches, smart, plays, taste, genreChecked, mixes, chosenMix, blocked, snoozed, followed, songMixes, comments
+        case version, songs, library, playlists, sections, history, queue, imports, recentSearches, smart, plays, taste, genreChecked, mixes, chosenMix, blocked, snoozed, followed, songMixes, comments, setIsOn
     }
     static let currentVersion = 1
 }
@@ -64,6 +66,7 @@ extension Snapshot {
         followed = r.list(.followed) ?? []
         songMixes = r.table(.songMixes)
         comments = r.table(.comments)
+        setIsOn = r.value(.setIsOn, or: false)
     }
 
     private static func unique(_ ids: [String]) -> [String] {
@@ -333,6 +336,7 @@ final class Library {
         }
         var new = found.data
         new.version = Snapshot.currentVersion
+        new.setIsOn = current.setIsOn   // about what is playing now, not about the backup
         data = new
         saveNow()
     }

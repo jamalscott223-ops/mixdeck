@@ -779,6 +779,62 @@ final class AutoDJTests: XCTestCase {
         XCTAssertEqual(app.queue.items, queue.items, "Nothing is added at the end of the queue once Auto DJ is off")
     }
 
+    private func answersSimilarSongs(_ app: AppModel) {
+        let web = FakeWeb { url in
+            url.path.hasSuffix("/radio")
+                ? (200, #"{"data":[{"title":"Near","duration":180,"artist":{"name":"Someone"}}]}"#)
+                : (200, #"{"data":[{"id":1,"name":"Someone"}]}"#)
+        }
+        app.importer.send = web.send
+    }
+
+    func testAutoDJIsBackAfterASet() async throws {
+        let app = makeApp(songs: 40)
+        answersSimilarSongs(app)
+        app.isMixing = true
+        defer { app.isMixing = false }
+        app.setDJ(true)
+        app.startSet()
+        XCTAssertEqual(app.dj, .running)
+        XCTAssertTrue(app.isMixing)
+        XCTAssertFalse(app.queue.items.contains { $0.djSection == DJMix.mark }, "It rests while the set plays")
+        app.queue.clearUpNext()
+        app.endSet()
+        XCTAssertEqual(app.dj, .off)
+        for _ in 0..<150 where app.queue.upNext.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(app.queue.upNext.contains { $0.djSection == DJMix.mark }, "Nobody had to turn it on again")
+    }
+
+    func testASetGoesOnWhenTheAppIsOpenedAgain() {
+        let app = makeApp(songs: 40)
+        app.isMixing = false
+        app.setDJ(true)
+        XCTAssertFalse(app.library.data.setIsOn, "Only planned")
+        app.startSet()
+        let again = AppModel(library: app.library, player: WebPlayer())
+        XCTAssertEqual(again.dj, .running)
+        again.endSet()
+        XCTAssertEqual(AppModel(library: app.library, player: WebPlayer()).dj, .off)
+    }
+
+    func testRepeatNeverStopsAutoDJ() async throws {
+        let app = makeApp(songs: 1)
+        answersSimilarSongs(app)
+        app.isMixing = false
+        defer { app.isMixing = false }
+        app.play(["s0"])
+        app.changeRepeat()
+        XCTAssertEqual(app.queue.repeatMode, .all)
+        app.isMixing = true
+        XCTAssertEqual(app.queue.repeatMode, .off)
+        app.changeRepeat()
+        XCTAssertEqual(app.queue.repeatMode, .one, "The whole queue can’t repeat while Auto DJ adds to it")
+        for _ in 0..<150 where app.queue.upNext.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(app.queue.upNext.isEmpty)
+        app.changeRepeat()
+        XCTAssertEqual(app.queue.repeatMode, .off)
+    }
+
     func testRefreshKeepsManualSongs() {
         let app = makeApp(songs: 40)
         app.play(["s0"])

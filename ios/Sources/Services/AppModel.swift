@@ -40,7 +40,14 @@ final class AppModel {
     let discovery = Discovery()
     var importer = ImportService()
 
-    private(set) var dj: DJState = .off { didSet { if dj != oldValue { updateMixer() } } }
+    private(set) var dj: DJState = .off {
+        didSet {
+            guard dj != oldValue else { return }
+            updateMixer()
+            let isOn = dj == .running
+            if library.data.setIsOn != isOn { library.data.setIsOn = isOn }
+        }
+    }
     /// The planned set, editable until each part is reached.
     var plan: [PlannedBlock] = []
     private(set) var toast: String?
@@ -137,7 +144,10 @@ final class AppModel {
         self.library = library
         self.player = player
         player.sound = SoundSettings.load()
-        player.mixes = isMixing || !library.data.songMixes.isEmpty
+        // A set that was playing when the app closed is still on.
+        if library.data.setIsOn, queue.current != nil { dj = .running }
+        if isMixing, queue.repeatMode == .all { queue.repeatMode = .off }   // Auto DJ would wait forever
+        updateMixer()
         player.onEnded = { [weak self] in self?.songEnded() }
         player.onRefused = { [weak self] id, permanent in self?.refused(id, permanent) }
         player.onDuration = { [weak self] _, seconds in
@@ -347,7 +357,7 @@ final class AppModel {
     }
 
     /// Where Auto DJ starts a song.
-    private func intro(of song: Song) -> Double { isMixing && (song.duration ?? 0) > 90 ? Double(mix.intro) : 0 }
+    private func intro(of song: Song) -> Double { picksNext && (song.duration ?? 0) > 90 ? Double(mix.intro) : 0 }
 
     // MARK: Finding videos
 
@@ -551,7 +561,7 @@ final class AppModel {
         if !counted, heard > 30 { learn(Taste.finished) }
         closeListen(skipped: false)
         if sleep == .endOfSong { wantsMusic = false; setSleep(nil); return say("Sleep timer finished") }
-        if queue.advance(automatic: true) != nil { startCurrent(mixed: isMixing, with: plan) }
+        if queue.advance(automatic: true) != nil { startCurrent(mixed: picksNext, with: plan) }
         else if extendSet(), queue.advance(automatic: true) != nil { startCurrent() }
         else { _ = waitForSimilar() }
     }
@@ -651,6 +661,12 @@ final class AppModel {
         else { dj = .off; plan = [] }
     }
 
+    /// The switch, turned off by hand while a set plays. Auto DJ goes on if it was on before.
+    func endSet() {
+        setDJ(false)
+        addSimilar()
+    }
+
     func replan() {
         let soon = Set(queue.upNext.map(\.songID) + [queue.current?.songID].compactMap { $0 })
         plan = DJPlanner.plan(sections: library.data.sections, songs: djSongs, avoiding: soon, taste: library.data.taste, using: &rng)
@@ -665,7 +681,8 @@ final class AppModel {
     /// Adds the plan to the queue and turns Auto DJ on. `now` puts the set ahead of songs already queued.
     func startSet(now: Bool = false) {
         guard dj == .reviewing, plannedCount > 0 else { return }
-        isMixing = false
+        // Auto DJ rests while the set plays and is back after it, so the user never has to turn it on again.
+        if isMixing { dropPicks(); waitsForSimilar = false; mixSeed = nil }
         dj = .running
         let hadCurrent = queue.current != nil, finished = player.status == .ended
         let items = plan.flatMap(\.items)
@@ -883,6 +900,22 @@ final class AppModel {
 
     // MARK: Mixing on from any song
 
+    /// Auto DJ is choosing the songs right now. It rests during a planned set.
+    private var picksNext: Bool { isMixing && dj != .running }
+
+    /// The repeat button. A queue that repeats never runs low, so with Auto DJ on only the song itself can repeat.
+    func changeRepeat() {
+        switch queue.repeatMode {
+        case .off where isMixing:
+            queue.repeatMode = .one
+            say("Repeating this song. Auto DJ is still on.")
+        case .off: queue.repeatMode = .all
+        case .all: queue.repeatMode = .one
+        case .one: queue.repeatMode = .off
+        }
+        addSimilar()
+    }
+
     private func startMixing() {
         if dj != .off { setDJ(false) }
         mixSeed = currentSong?.id
@@ -994,7 +1027,7 @@ final class AppModel {
 
     /// Adds a few songs that fit behind the last one in the queue, while Auto DJ is mixing.
     private func addSimilar() {
-        guard isMixing, dj != .running, !isBuildingRadio, similarTask == nil, queue.repeatMode == .off, queue.upNext.count < 3, let song = currentSong else { return }
+        guard picksNext, !isBuildingRadio, similarTask == nil, queue.repeatMode != .all, queue.upNext.count < 3, let song = currentSong else { return }
         if mixSeed == nil { mixSeed = song.id }
         let mix = self.mix
         let model = mix.staysClose ? mixSeed.flatMap { library.song($0) } ?? song : song
@@ -1005,7 +1038,7 @@ final class AppModel {
             self.similarTask = nil
             let waited = self.waitsForSimilar
             self.waitsForSimilar = false
-            guard self.isMixing, self.dj != .running else { return }
+            guard self.picksNext else { return }
             guard self.currentSong?.id == song.id else { return self.addSimilar() }   // another song has started since
             if self.queue.upNext.count < 3 {
                 let picks = self.picks(mix, new: tracks)
