@@ -148,23 +148,6 @@ extension SongMix {
     }
 }
 
-/// What the user wrote about a moment in a song.
-struct SongComment: Codable, Identifiable, Equatable {
-    var id = UUID()
-    /// Seconds into the song.
-    var at: Double
-    var text: String
-    var date = Date()
-
-    /// How long a comment stays on screen while the song plays.
-    static let shown = 5.0
-    static let longest = 500
-    /// The latest one whose moment it is.
-    static func current(_ all: [SongComment], at now: Double) -> SongComment? {
-        all.filter { now >= $0.at && now < $0.at + shown }.max { ($0.at, $0.date) < ($1.at, $1.date) }
-    }
-}
-
 /// When a song makes way for the next one.
 enum Handover: Equatable {
     case stay, getReady, go

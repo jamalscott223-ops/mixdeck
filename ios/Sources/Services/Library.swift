@@ -30,11 +30,17 @@ struct Snapshot: Codable {
     var songMixes: [String: SongMix] = [:]
     /// The user's comments, by song.
     var comments: [String: [SongComment]] = [:]
+    /// The name next to the user's comments. Empty until the first one.
+    var username = ""
+    /// What the comment server hasn't been told yet, oldest first.
+    var unsentComments: [CommentTask] = []
+    /// People whose comments the user doesn't want to see.
+    var blockedPeople: [SongComment.Person] = []
     /// A planned set is playing, so it goes on when the app is opened again.
     var setIsOn = false
 
     enum CodingKeys: String, CodingKey {
-        case version, songs, library, playlists, sections, history, queue, imports, recentSearches, smart, plays, taste, genreChecked, mixes, chosenMix, blocked, snoozed, followed, songMixes, comments, setIsOn
+        case version, songs, library, playlists, sections, history, queue, imports, recentSearches, smart, plays, taste, genreChecked, mixes, chosenMix, blocked, snoozed, followed, songMixes, comments, username, unsentComments, blockedPeople, setIsOn
     }
     static let currentVersion = 1
 }
@@ -66,6 +72,9 @@ extension Snapshot {
         followed = r.list(.followed) ?? []
         songMixes = r.table(.songMixes)
         comments = r.table(.comments)
+        username = r.value(.username, or: "")
+        unsentComments = r.list(.unsentComments) ?? []
+        blockedPeople = r.list(.blockedPeople) ?? []
         setIsOn = r.value(.setIsOn, or: false)
     }
 

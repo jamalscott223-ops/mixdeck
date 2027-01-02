@@ -16,7 +16,7 @@ final class YouTubeAccount: NSObject, ASWebAuthenticationPresentationContextProv
     var send: HTTPSend = Net.live
     private let clientID: String
     private let keeps: Bool
-    private var tokens: Tokens? { didSet { if keeps { Keychain.save(tokens) } } }
+    private var tokens: Tokens? { didSet { if keeps { Keychain.save(tokens, as: "youtube") } } }
     private var session: ASWebAuthenticationSession?
 
     /// The client ID names the app to Google. It isn't a secret: iPhone apps have none.
@@ -24,7 +24,8 @@ final class YouTubeAccount: NSObject, ASWebAuthenticationPresentationContextProv
     init(clientID: String, tokens: Tokens? = nil) {
         self.clientID = clientID
         keeps = tokens == nil
-        self.tokens = tokens ?? Keychain.load()
+        let saved: Tokens? = tokens == nil ? Keychain.load("youtube") : nil
+        self.tokens = tokens ?? saved
         super.init()
     }
 
@@ -228,19 +229,21 @@ private final class Once {
     func claim() -> Bool { defer { used = true }; return !used }
 }
 
-/// Keeps the Google sign-in in the iPhone's Keychain, never in files or backups.
-private enum Keychain {
-    private static let item: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "mixdeck", kSecAttrAccount as String: "youtube"]
-
-    static func load() -> YouTubeAccount.Tokens? {
-        var out: CFTypeRef?
-        guard SecItemCopyMatching(item.merging([kSecReturnData as String: true]) { $1 } as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
-        return try? JSONDecoder().decode(YouTubeAccount.Tokens.self, from: data)
+/// Keeps sign-ins in the iPhone's Keychain, never in files or backups.
+enum Keychain {
+    private static func item(_ name: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "mixdeck", kSecAttrAccount as String: name]
     }
 
-    static func save(_ tokens: YouTubeAccount.Tokens?) {
-        SecItemDelete(item as CFDictionary)
-        guard let tokens, let data = try? JSONEncoder().encode(tokens) else { return }
-        SecItemAdd(item.merging([kSecValueData as String: data, kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]) { $1 } as CFDictionary, nil)
+    static func load<T: Decodable>(_ name: String) -> T? {
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(item(name).merging([kSecReturnData as String: true]) { $1 } as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
+    }
+
+    static func save<T: Encodable>(_ value: T?, as name: String) {
+        SecItemDelete(item(name) as CFDictionary)
+        guard let value, let data = try? JSONEncoder().encode(value) else { return }
+        SecItemAdd(item(name).merging([kSecValueData as String: data, kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]) { $1 } as CFDictionary, nil)
     }
 }

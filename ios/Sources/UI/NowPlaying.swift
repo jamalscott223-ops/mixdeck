@@ -454,18 +454,15 @@ private struct Scrubber: View {
             GeometryReader { area in
                 Capsule().fill(Color.primary.opacity(0.18))
                     .overlay(alignment: .leading) { Rectangle().fill(Color.accent).frame(width: area.size.width * CGFloat(known ? now / length : 0)) }
-                    .overlay(alignment: .leading) {
-                        // Where the comments are.
-                        if known, let song = app.currentSong {
-                            ForEach(app.comments(on: song.id)) { comment in
-                                Circle().fill(.white).frame(width: 6, height: 6)
-                                    .offset(x: area.size.width * CGFloat(min(1, comment.at / length)) - 3)
-                            }
-                        }
-                    }
                     .clipShape(.capsule)
                     .frame(height: dragging == nil ? 8 : 14)
                     .frame(maxHeight: .infinity)
+                    .overlay(alignment: .topLeading) {
+                        // Just above the bar, which grows while it is dragged.
+                        if known, let song = app.currentSong {
+                            CommentMarks(songID: song.id, length: length, width: area.size.width).offset(y: dragging == nil ? -1 : -4)
+                        }
+                    }
                     .contentShape(.rect)
                     .gesture(drag(across: area.size.width, now: now, length: length), including: known ? .all : .none)
             }

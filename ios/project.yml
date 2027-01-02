@@ -13,6 +13,10 @@ settings:
     GENERATE_INFOPLIST_FILE: NO
     # Names Mixdeck to Google for the YouTube sign-in. Not a secret. Empty hides the sign-in.
     GOOGLE_CLIENT_ID: "819697704343-ka88rffm221rtnqivfgfvasju78phijs.apps.googleusercontent.com"
+    # The Supabase project that holds everybody's comments, and its public (anon or publishable) key. Neither is a secret.
+    # Empty keeps comments on the phone. See docs/comments-server.md.
+    COMMENTS_URL: ""
+    COMMENTS_KEY: ""
 targets:
   Mixdeck:
     type: application
@@ -34,6 +38,8 @@ targets:
         LSRequiresIPhoneOS: true
         ITSAppUsesNonExemptEncryption: false
         GoogleClientID: $(GOOGLE_CLIENT_ID)
+        CommentsURL: $(COMMENTS_URL)
+        CommentsKey: $(COMMENTS_KEY)
         UILaunchScreen: {}
         UIBackgroundModes: [audio]
         # Lets animations run at 120 Hz on iPhones whose screen can. iOS lowers it by itself, as in Low Power Mode.

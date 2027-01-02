@@ -23,7 +23,8 @@ final class AppModel {
     }
 
     static let shared: AppModel = {
-        let app = AppModel(library: Library(file: demoFile), player: WebPlayer())
+        let demo = demoFile   // the sample library never talks to the comment server
+        let app = AppModel(library: Library(file: demo), player: WebPlayer(), comments: demo == nil ? CommentServer.configured() : nil)
         app.connectLockScreen()
         return app
     }()
@@ -38,6 +39,7 @@ final class AppModel {
     let player: WebPlayer
     let accounts = Accounts()
     let discovery = Discovery()
+    let commentBook: CommentBook
     var importer = ImportService()
 
     private(set) var dj: DJState = .off {
@@ -142,9 +144,11 @@ final class AppModel {
     private(set) var matching: Set<UUID> = []
     var matchProblem: AppError?
 
-    init(library: Library, player: WebPlayer) {
+    init(library: Library, player: WebPlayer, comments server: CommentServer? = nil) {
         self.library = library
         self.player = player
+        commentBook = CommentBook(library: library, server: server)
+        commentBook.say = { [weak self] in self?.say($0) }
         player.sound = SoundSettings.load()
         // A set that was playing when the app closed is still on.
         if library.data.setIsOn, queue.current != nil { dj = .running }
@@ -507,7 +511,7 @@ final class AppModel {
             seek: { [weak self] to in self?.player.seek(to: to); self?.updateLockScreen() })
         network.pathUpdateHandler = { [weak self] path in
             guard path.status == .satisfied else { return }
-            Task { @MainActor [weak self] in self?.connectionIsBack() }
+            Task { @MainActor [weak self] in self?.connectionIsBack(); self?.commentBook.sendSoon() }
         }
         network.start(queue: .main)
         NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
@@ -559,6 +563,7 @@ final class AppModel {
     func enterForeground() {
         backgroundTask?.cancel()
         awake.stop()
+        commentBook.sendSoon()
     }
 
     func loadCharts() async {
@@ -1065,23 +1070,12 @@ final class AppModel {
 
     // MARK: Comments
 
-    func comments(on song: String) -> [SongComment] { library.data.comments[song] ?? [] }
-    func addComment(_ text: String, to song: String, at seconds: Double) {
-        let text = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(SongComment.longest))
-        guard !text.isEmpty else { return }
-        var all = comments(on: song)
-        all.append(SongComment(at: max(0, seconds), text: text))
-        library.data.comments[song] = all.sorted { ($0.at, $0.date) < ($1.at, $1.date) }
+    func comments(on song: String) -> [SongComment] { commentBook.comments(on: song) }
+    func addComment(_ text: String, to song: String, at seconds: Double, answering parent: SongComment? = nil) {
+        commentBook.add(text, to: song, at: seconds, answering: parent)
     }
-    func changeComment(_ id: UUID, on song: String, to text: String) {
-        let text = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(SongComment.longest))
-        guard !text.isEmpty, let i = library.data.comments[song]?.firstIndex(where: { $0.id == id }) else { return }
-        library.data.comments[song]?[i].text = text
-    }
-    func deleteComment(_ id: UUID, on song: String) {
-        let left = comments(on: song).filter { $0.id != id }
-        library.data.comments[song] = left.isEmpty ? nil : left
-    }
+    func changeComment(_ id: UUID, on song: String, to text: String) { commentBook.change(id, on: song, to: text) }
+    func deleteComment(_ id: UUID, on song: String) { commentBook.delete(id, on: song) }
 
     /// Adds a few songs that fit behind the last one in the queue, while Auto DJ is mixing.
     private func addSimilar() {
