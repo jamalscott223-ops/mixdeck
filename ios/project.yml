@@ -36,6 +36,8 @@ targets:
         GoogleClientID: $(GOOGLE_CLIENT_ID)
         UILaunchScreen: {}
         UIBackgroundModes: [audio]
+        # Lets animations run at 120 Hz on iPhones whose screen can. iOS lowers it by itself, as in Low Power Mode.
+        CADisableMinimumFrameDurationOnPhone: true
         # The app icon's menu. The types are in Intents.swift.
         UIApplicationShortcutItems:
           - { UIApplicationShortcutItemType: liked, UIApplicationShortcutItemTitle: Play Liked Songs, UIApplicationShortcutItemIconSymbolName: heart.fill }

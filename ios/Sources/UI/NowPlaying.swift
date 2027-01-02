@@ -318,7 +318,7 @@ private struct CoverArt: View {
     @Environment(WebPlayer.self) private var player
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        Group { if reduceMotion || !app.movingCovers { SquareArt(song: song, size: size) } else { DriftingArt(song: song, size: size) } }
+        Group { if reduceMotion || !app.movingCovers || PowerSaver.shared.isOn { SquareArt(song: song, size: size) } else { DriftingArt(song: song, size: size) } }
             .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
             .scaleEffect(player.isPlaying || reduceMotion ? 1 : 0.88)
             .animation(reduceMotion ? nil : .spring(duration: 0.4), value: player.isPlaying)
@@ -727,6 +727,7 @@ private struct LyricsPage: View {
     enum Phase: Equatable { case loading, ready(Lyrics), missing, failed(String) }
     let song: Song
     @Environment(AppModel.self) private var app
+    @Environment(\.openURL) private var openURL
     @State private var phase = Phase.loading
     @State private var attempt = 0
     @State private var translating = false
@@ -753,6 +754,8 @@ private struct LyricsPage: View {
                     Text("Correcting the title and artist can help.")
                 } actions: {
                     Button("Song Details") { app.open(.song(song.id)) }.buttonStyle(.bordered)
+                    Button("Search the Web") { openURL(LyricsService.webSearch(for: song)) }.buttonStyle(.bordered)
+                        .accessibilityHint("Opens your browser")
                 }
             case .failed(let why):
                 ContentUnavailableView {
@@ -765,16 +768,9 @@ private struct LyricsPage: View {
             case .ready(.instrumental):
                 ContentUnavailableView("Instrumental", systemImage: "pianokeys", description: Text("This song has no words."))
             case .ready(.plain(let text)):
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Space.xl) {
-                        Text(text).font((size == 0 ? Font.body : size == 1 ? .title3 : .title).weight(.medium)).lineSpacing(6).textSelection(.enabled)
-                        Text("Lyrics from LRCLIB").font(.footnote).foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(Space.margin)
-                }
+                GuessedLyrics(song: song, text: text, size: size)
             case .ready(.synced(let lines)):
-                SyncedLyrics(song: song, lines: lines, font: size == 0 ? .title3 : size == 1 ? .title2 : .largeTitle)
+                MovingLyrics(song: song, lines: lines, size: size)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -817,14 +813,59 @@ private struct Translator: ViewModifier {
     }
 }
 
-private struct SyncedLyrics: View {
+/// Plain lyrics moving along by guessed times. Without any length to spread them over they stand still.
+private struct GuessedLyrics: View {
+    let song: Song
+    let text: String
+    let size: Int
+    /// The length of what is playing, once the player knows it.
+    @State private var heard: Double?
+
+    var body: some View {
+        let lines = Lyrics.guess(text, length: heard ?? song.duration ?? 0)
+        Group {
+            if lines.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Space.xl) {
+                        Text(text).font((size == 0 ? Font.body : size == 1 ? .title3 : .title).weight(.medium)).lineSpacing(6).textSelection(.enabled)
+                        Text("Lyrics from LRCLIB").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(Space.margin)
+                }
+            } else {
+                MovingLyrics(song: song, lines: lines, size: size, isGuess: true)
+            }
+        }
+        .background { LengthReader(length: $heard) }
+    }
+}
+
+/// Reads the player's length on its own, so the lyrics are only laid out again when it changes.
+private struct LengthReader: View {
+    @Binding var length: Double?
+    @Environment(WebPlayer.self) private var player
+    var body: some View {
+        let now = player.duration > 0 ? player.duration : nil
+        Color.clear.onChange(of: now, initial: true) { _, new in length = new }
+    }
+}
+
+private struct MovingLyrics: View {
     let song: Song
     let lines: [LyricLine]
-    let font: Font
+    /// 0 small, 1 normal, 2 large.
+    let size: Int
+    /// The times are worked out, not known.
+    var isGuess = false
     @Environment(Library.self) private var library
     @Environment(WebPlayer.self) private var player
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var current: Int?
+    /// The page stays where the user scrolled it until then.
+    @State private var resting = Date.distantPast
+
+    private var font: Font { size == 0 ? .title3 : size == 1 ? .title2 : .largeTitle }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -836,9 +877,14 @@ private struct SyncedLyrics: View {
                     }
                     .padding(.horizontal, Space.margin).padding(.vertical, Space.xl)
                 }
-                .onChange(of: current) { _, line in
-                    guard let line else { return }
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) { scroll.scrollTo(line, anchor: .center) }
+                .modifier(HandScroll { isScrolling in rest(while: isScrolling) })
+                .onChange(of: current) { if resting <= Date() { follow(scroll) } }
+                .task(id: resting) {
+                    // Back to the song a little after the last touch.
+                    let wait = resting.timeIntervalSinceNow
+                    guard wait > 0, resting != .distantFuture else { return }
+                    try? await Task.sleep(for: .seconds(wait))
+                    if !Task.isCancelled { follow(scroll) }
                 }
             }
             timing
@@ -846,14 +892,30 @@ private struct SyncedLyrics: View {
         .background { LineTracker(lines: lines, offset: song.lyricsOffset, current: $current) }
     }
 
+    private func follow(_ scroll: ScrollViewProxy) {
+        guard let current else { return }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.45)) { scroll.scrollTo(current, anchor: .center) }
+    }
+
+    private func rest(while isScrolling: Bool) {
+        let until = isScrolling ? Date.distantFuture : Date().addingTimeInterval(4)
+        // A drag reports every small move. Redrawing for each would make the scrolling stutter.
+        if abs(until.timeIntervalSince(resting)) > 0.3 { resting = until }
+    }
+
     private func lineButton(_ line: LyricLine) -> some View {
-        let isOn = line.id == current
-        return Button { player.seek(to: max(0, line.time + song.lyricsOffset)) } label: {
+        let isOn = line.id == current, isPast = line.id < (current ?? 0)
+        return Button {
+            resting = .distantPast
+            player.seek(to: max(0, line.time + song.lyricsOffset))
+        } label: {
             Text(line.text.isEmpty ? "♪" : line.text).font(font.bold()).multilineTextAlignment(.leading)
-                .foregroundStyle(isOn ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-                .opacity(isOn ? 1 : 0.75)
+                .opacity(isOn ? 1 : isPast ? 0.45 : 0.6)
+                // Scaled rather than set in a larger font, so lines never wrap differently as the song moves on.
+                .scaleEffect(isOn || reduceMotion ? 1 : 0.92, anchor: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(.rect)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: isOn)
         }
         .buttonStyle(.plain)
         .id(line.id)
@@ -864,11 +926,31 @@ private struct SyncedLyrics: View {
 
     private var timing: some View {
         Stepper(value: Binding(get: { song.lyricsOffset }, set: { v in library.edit(song.id) { $0.lyricsOffset = v } }), in: -60...60, step: 0.5) {
-            Text(song.lyricsOffset == 0 ? "Lyrics early or late?" : "Lyrics shifted \(song.lyricsOffset.formatted(.number.precision(.fractionLength(0...1)))) s")
-                .font(.footnote).foregroundStyle(.secondary)
+            Text(timingText).font(.footnote).foregroundStyle(.secondary)
         }
         .padding(.horizontal, Space.margin).padding(.vertical, Space.s)
         .background(.bar)
+    }
+
+    private var timingText: String {
+        guard song.lyricsOffset == 0 else { return "Lyrics shifted \(song.lyricsOffset.formatted(.number.precision(.fractionLength(0...1)))) s" }
+        return isGuess ? "The timing is a guess. Early or late?" : "Lyrics early or late?"
+    }
+}
+
+/// Tells when the user scrolls by hand, and when that ends. Scrolling by the app itself doesn't count.
+private struct HandScroll: ViewModifier {
+    let changed: (Bool) -> Void
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollPhaseChange { old, new in
+                let was = old == .interacting || old == .decelerating, isNow = new == .interacting || new == .decelerating
+                if was != isNow { changed(isNow) }
+            }
+        } else {
+            // The scroll view takes the drag over and its end is never told, so the start has to do.
+            content.simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { _ in changed(false) })
+        }
     }
 }
 

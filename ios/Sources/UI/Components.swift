@@ -54,6 +54,8 @@ private enum ImageStore {
     private static let cache: NSCache<NSURL, UIImage> = {
         let c = NSCache<NSURL, UIImage>()
         c.countLimit = 200
+        // A large cover takes almost 4 MB once decoded. Two hundred of those would make iOS close the app.
+        c.totalCostLimit = 120 * 1024 * 1024
         return c
     }()
 
@@ -64,7 +66,7 @@ private enum ImageStore {
         guard let (data, response) = try? await URLSession.shared.data(from: url),
               (response as? HTTPURLResponse)?.statusCode == 200, let raw = UIImage(data: data) else { return nil }
         let image = await raw.byPreparingForDisplay() ?? raw
-        cache.setObject(image, forKey: url as NSURL)
+        cache.setObject(image, forKey: url as NSURL, cost: Int(image.size.width * image.scale * image.size.height * image.scale) * 4)
         return image
     }
 }
@@ -415,7 +417,7 @@ private struct PlayingBadge: View {
     var body: some View {
         Image(systemName: "waveform")
             .font(.headline).foregroundStyle(Color.white)
-            .symbolEffect(.variableColor.iterative, isActive: player.isPlaying && !reduceMotion)
+            .symbolEffect(.variableColor.iterative, isActive: player.isPlaying && !reduceMotion && !PowerSaver.shared.isOn)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black.opacity(0.5), in: .rect(cornerRadius: 8))
             .accessibilityHidden(true)
