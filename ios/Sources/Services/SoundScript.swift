@@ -44,7 +44,7 @@ enum SoundScript {
       for (var i = 1; i < 10; i++) bands[i - 1].connect(bands[i]);
       bands[9].connect(room); room.connect(bass); bass.connect(low); low.connect(high); high.connect(fader); fader.connect(context.destination);
       fader.connect(send); send.connect(echo); echo.connect(again); again.connect(echo); echo.connect(context.destination);
-      var wired = new WeakSet(), samples = new Float32Array(meter.fftSize), silent = 0, told = '';
+      var wired = new WeakSet(), samples = new Float32Array(meter.fftSize), silent = 0, told = '', hushed = 0, recent = 0;
 
       function wire(video) {
         if (wired.has(video)) return;
@@ -74,6 +74,7 @@ enum SoundScript {
           loud += all / hop; deep = Math.log(1e-7 + deep / hop); all = Math.log(1e-7 + all / hop);
           starts[count % keep] = count ? Math.max(0, deep - lastLow) + 0.6 * Math.max(0, all - lastAll) : 0;
           lastLow = deep; lastAll = all; count++;
+          recent += (Math.exp(all / 2) - recent) * 0.05;
           if (firstSound === null && all > -9) firstSound = place;
         }
         // Where the song is, set against the count of sounds heard. The middle of many readings is steady.
@@ -126,12 +127,15 @@ enum SoundScript {
       document.addEventListener('playing', function(e) { silent = 0; if (e.target instanceof HTMLMediaElement) playing(e.target); }, true);
       setInterval(function() {
         var video = Array.prototype.find.call(document.querySelectorAll('video'), function(v) { return !v.paused && !v.muted && v.readyState > 2; });
-        if (!video) { silent = 0; return; }
+        if (!video) { silent = hushed = 0; return; }
         if (context.state !== 'running' || !wired.has(video)) { silent = context.state === 'running' ? 0 : silent + 1; playing(video); }
         else {
           meter.getFloatTimeDomainData(samples);
           silent = samples.some(function(s) { return s !== 0; }) ? 0 : silent + 1;
         }
+        // The music is over, but the video isn't: three seconds without a sound.
+        hushed = wired.has(video) && fader.gain.value > 0.5 && recent < 0.004 ? hushed + 1 : 0;
+        if (hushed === 3) tell('quiet');
         // Faded out on purpose, for example while the next song warms up.
         if (fader.gain.value < 0.01) silent = 0;
         if (silent === 12) tell('silent');
@@ -202,7 +206,7 @@ enum SoundScript {
           order.bands.forEach(function(gain, i) { glide(bands[i].gain, gain, 0.05); });
           glide(room.gain, Math.pow(10, order.room / 20), 0.05);
         }
-        if (order.ask) e.source.postMessage({mixdeckHeard: {ask: order.ask, beat: beat(), place: heard ? heard.currentTime : 0, rate: heard ? heard.playbackRate : 1, clock: performance.timeOrigin + performance.now()}}, app);
+        if (order.ask) e.source.postMessage({mixdeckHeard: {ask: order.ask, beat: beat(), level: recent * fader.gain.value, place: heard ? heard.currentTime : 0, rate: heard ? heard.playbackRate : 1, clock: performance.timeOrigin + performance.now()}}, app);
         if (order.forget) forget();
         if (order.rate && heard) heard.playbackRate = order.rate;
         if (order.align && heard) align(order.align.by, order.align.rate);

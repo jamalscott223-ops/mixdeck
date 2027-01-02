@@ -66,6 +66,21 @@ struct SoundSettings: Codable, Equatable {
         custom = bands
     }
 
+    /// Three sliders that stand for the ten.
+    enum Part: String, CaseIterable, Identifiable {
+        case bass = "Bass", middle = "Middle", treble = "Treble"
+        var id: Self { self }
+        var bands: Range<Int> {
+            switch self {
+            case .bass: 0..<4
+            case .middle: 4..<7
+            case .treble: 7..<10
+            }
+        }
+    }
+    func gain(of part: Part) -> Double { (bands[part.bands].reduce(0, +) / Double(part.bands.count)).rounded() }
+    mutating func set(_ part: Part, to gain: Double) { for band in part.bands { set(band, to: gain) } }
+
     mutating func save(as name: String) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !Self.presets.contains(where: { $0.name.lowercased() == name.lowercased() }) else { return }

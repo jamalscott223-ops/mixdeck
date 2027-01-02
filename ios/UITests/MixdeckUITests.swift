@@ -190,6 +190,7 @@ final class MixdeckUITests: XCTestCase {
         shot("36b Comments")
 
         app.segmentedControls.buttons["Playing"].tap()
+        mix.tap()
         let next = app.buttons["nextMix"].firstMatch
         XCTAssertTrue(next.waitForExistence(timeout: 5), "Two songs in a row should offer a mix")
         for _ in 0..<3 where !next.isHittable { app.swipeUp() }
@@ -252,10 +253,11 @@ final class MixdeckUITests: XCTestCase {
         let equalizer = app.switches["equalizerSwitch"]
         XCTAssertTrue(equalizer.waitForExistence(timeout: 5))
         flip("equalizerSwitch", to: true)
-        let menu = app.buttons["presetMenu"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 5), "Turning it on should show the bands")
-        menu.tap()
-        app.buttons["Rock"].tap()
+        let rock = app.buttons["Rock"]
+        XCTAssertTrue(rock.waitForExistence(timeout: 5), "Turning it on should show the presets")
+        rock.tap()
+        shot("35a Simple equalizer")
+        labelled("==", "Fine-Tune").tap()
         XCTAssertTrue(app.descendants(matching: .any)["32 hertz"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.descendants(matching: .any)["32 hertz"].value as? String, "5 decibels")
         let crossfade = app.switches["crossfadeSwitch"]
@@ -276,10 +278,16 @@ final class MixdeckUITests: XCTestCase {
     func testAutoDJ() {
         launch()
         tab("Auto DJ")
-        XCTAssertTrue(labelled("CONTAINS", "Warm-up").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.switches["anySongSwitch"].waitForExistence(timeout: 5))
         shot("15 Auto DJ off")
-
-        flipAutoDJ()
+        let plan = app.buttons["Plan a Set"].firstMatch
+        for _ in 0..<2 where !plan.isHittable { app.swipeUp() }
+        plan.tap()
+        XCTAssertTrue(labelled("CONTAINS", "Warm-up").waitForExistence(timeout: 5))
+        shot("15b Plan a set")
+        let songs = app.buttons["planSetButton"].firstMatch
+        for _ in 0..<4 where !(songs.exists && songs.isHittable) { app.swipeUp() }
+        songs.tap()
         let start = app.buttons["startSetButton"]
         XCTAssertTrue(start.waitForExistence(timeout: 5), "Turning Auto DJ on should show the planned set")
         XCTAssertFalse(app.buttons["Pause"].exists, "Nothing may play before the set is started")

@@ -1,3 +1,6 @@
-- Auto DJ stays on until you turn it off. It rests during a planned set and comes back by itself afterwards.
-- A planned set keeps going when you close the app and open it again.
-- Repeat no longer stops Auto DJ. With Auto DJ on, the repeat button repeats the song that is playing.
+- Auto DJ now mixes when you can hear it: Next blends into the next song, Mix Now does it on the spot, and it leaves before silent outros.
+- The player says when the next mix starts, or why a song can't be mixed. It no longer cuts a song short without a mix.
+- On an iPhone that allows only one song at a time, the songs fade out and in.
+- Simpler Auto DJ page, player and equalizer.
+- YouTube's buttons and title no longer show when you pause.
+- Auto DJ stays on until you turn it off, and repeat no longer stops it.

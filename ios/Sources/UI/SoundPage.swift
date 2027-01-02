@@ -24,7 +24,7 @@ struct SoundPage: View {
                 Toggle("Equalizer", isOn: bind(\.isEqualizerOn)).accessibilityIdentifier("equalizerSwitch")
                 if sound.isEqualizerOn { equalizer(sound) }
             } footer: {
-                if sound.isEqualizerOn { Text("Set it once and it’s used for every YouTube song. SoundCloud songs play without it, and it comes back by itself on the next YouTube song.\n\nUp makes that part of the sound stronger, from deep bass on the left to treble on the right.") }
+                if sound.isEqualizerOn { Text("Used for every YouTube song. SoundCloud songs play without it.") }
             }
             Section {
                 Toggle("Crossfade", isOn: Binding(get: { sound.crossfade > 0 }, set: { on in change { $0.crossfade = on ? 6 : 0 } }))
@@ -74,30 +74,41 @@ struct SoundPage: View {
     }
 
     @ViewBuilder private func equalizer(_ sound: SoundSettings) -> some View {
-        Menu {
-            if let custom = sound.custom { Button("Custom") { change { $0.bands = custom } } }
-            ForEach(SoundSettings.presets) { preset in Button(preset.name) { change { $0.bands = preset.bands } } }
-            if !sound.saved.isEmpty {
-                Section("Yours") { ForEach(sound.saved) { preset in Button(preset.name) { change { $0.bands = preset.bands } } } }
-                Menu("Delete Preset") {
-                    ForEach(sound.saved) { preset in Button(preset.name, role: .destructive) { change { $0.saved.removeAll { $0.name == preset.name } } } }
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: Space.s)], spacing: Space.s) {
+            ForEach(SoundSettings.presets + sound.saved) { preset in
+                let isChosen = sound.bands == preset.bands
+                Button { change { $0.bands = preset.bands } } label: {
+                    Text(preset.name).font(.footnote.weight(.medium)).lineLimit(1).minimumScaleFactor(0.7)
+                        .foregroundStyle(isChosen ? AnyShapeStyle(Color(uiColor: .systemBackground)) : AnyShapeStyle(.primary))
+                        .padding(.horizontal, Space.xs).frame(maxWidth: .infinity, minHeight: 40)
+                        .background(isChosen ? Color.primary : Color(uiColor: .tertiarySystemFill), in: .capsule)
+                        .contentShape(.rect)
+                }
+                .accessibilityAddTraits(isChosen ? .isSelected : [])
+                .contextMenu {
+                    if sound.saved.contains(preset) { Button("Delete Preset", systemImage: "trash", role: .destructive) { change { $0.saved.removeAll { $0.name == preset.name } } } }
                 }
             }
-        } label: {
-            LabeledContent("Preset") {
-                HStack(spacing: Space.xs) { Text(sound.presetName); Image(systemName: "chevron.up.chevron.down").font(.caption).accessibilityHidden(true) }
-            }
-            .contentShape(.rect)
         }
-        .foregroundStyle(Color.primary)
-        .accessibilityIdentifier("presetMenu")
-        HStack(spacing: 0) {
-            ForEach(SoundSettings.frequencies.indices, id: \.self) { i in
-                BandSlider(hertz: SoundSettings.frequencies[i], gain: Binding(get: { player.sound.bands[i] }, set: { new in change { $0.set(i, to: new) } }))
+        .buttonStyle(PressStyle())
+        .padding(.vertical, Space.xs)
+        ForEach(SoundSettings.Part.allCases) { part in
+            HStack(spacing: Space.m) {
+                Text(part.rawValue).frame(width: 64, alignment: .leading).accessibilityHidden(true)
+                Slider(value: Binding(get: { player.sound.gain(of: part) }, set: { new in if new != player.sound.gain(of: part) { change { $0.set(part, to: new) } } }),
+                       in: SoundSettings.range, step: 1) { Text(part.rawValue) }
+                    .accessibilityValue("\(Int(sound.gain(of: part))) decibels")
             }
         }
-        .frame(height: 210)
-        .dynamicTypeSize(...DynamicTypeSize.large)
+        DisclosureGroup("Fine-Tune") {
+            HStack(spacing: 0) {
+                ForEach(SoundSettings.frequencies.indices, id: \.self) { i in
+                    BandSlider(hertz: SoundSettings.frequencies[i], gain: Binding(get: { player.sound.bands[i] }, set: { new in change { $0.set(i, to: new) } }))
+                }
+            }
+            .frame(height: 210)
+            .dynamicTypeSize(...DynamicTypeSize.large)
+        }
         HStack {
             Button("Save Preset") { name = ""; names = true }.disabled(sound.presetName != "Custom")
             Spacer()

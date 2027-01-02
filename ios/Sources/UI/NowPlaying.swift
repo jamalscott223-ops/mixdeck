@@ -109,11 +109,13 @@ struct NowPlayingView: View {
         }
     }
 
-    /// Holds the video's place, and is what shows there until this page has finished opening.
+    /// Holds the video's place, and is what shows there while the video is paused or this page is still opening.
     private func still(of song: Song) -> some View {
         RemoteImage(url: song.largeThumbnail, iconSize: 40, fallback: song.thumbnail)
             .frame(width: placement.video.width, height: placement.video.height)
             .clipShape(.rect(cornerRadius: 12))
+            .contentShape(.rect)
+            .onTapGesture { app.togglePlay() }   // as on the video itself
             .accessibilityHidden(true)
     }
 }
@@ -210,8 +212,7 @@ private struct PlayerPage: View {
                     shortcuts
                 }
                 upNext
-                if app.dj != .off { DJPanel() } else if app.isMixing { MixTeacher() }
-                radio
+                if app.dj != .off { DJPanel() }
             }
             .padding(.horizontal, Space.margin).padding(.top, showsCover ? Space.xs : Space.l).padding(.bottom, Space.xxl)
             // Pulling the page down closes it, like the bar above.
@@ -264,24 +265,19 @@ private struct PlayerPage: View {
             .buttonStyle(PressStyle())
             .accessibilityLabel("Up next: \(next.title), \(next.artist)")
             .accessibilityHint("Shows the queue")
-            PairMixCard(from: song, to: next)
+            if app.djIsOn || app.savedMix(song.id, next.id) != nil { PairMixCard(from: song, to: next) }
         }
-        if let pair = app.mixedPair { PairMixCard(from: pair.from, to: pair.to, isDone: true) }
+        if app.djIsOn, let pair = app.mixedPair { PairMixCard(from: pair.from, to: pair.to, isDone: true) }
     }
 
     private var shortcuts: some View {
         HStack(spacing: 0) {
-            shortcut("Show Queue", "list.bullet") { open(.queue) }
-            shortcut("Show Lyrics", "quote.bubble") { open(.lyrics) }
             RoutePicker(tint: .accent).frame(width: 44, height: 44).frame(maxWidth: .infinity)
             speed.frame(maxWidth: .infinity)
             sleepTimer.frame(maxWidth: .infinity)
         }
         .font(.title3)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-    }
-    private func shortcut(_ title: String, _ symbol: String, _ action: @escaping () -> Void) -> some View {
-        IconButton(title: title, symbol: symbol, action: action).buttonStyle(.plain).foregroundStyle(.secondary).frame(maxWidth: .infinity)
     }
     private var speed: some View {
         Button { panels.show(.speed) } label: {
@@ -311,18 +307,6 @@ private struct PlayerPage: View {
         case .endOfSong: "Stops after this song"
         case nil: "Off"
         }
-    }
-    private var radio: some View {
-        Button { app.startRadio(from: song) } label: {
-            Label(app.isBuildingRadio ? "Building…" : "Song Radio", systemImage: "dot.radiowaves.left.and.right")
-                .font(.subheadline.weight(.medium)).lineLimit(1)
-                .foregroundStyle(app.isBuildingRadio ? AnyShapeStyle(.accent) : AnyShapeStyle(.primary))
-                .padding(.horizontal, Space.m).frame(maxWidth: .infinity, minHeight: 48)
-                .background(Color(uiColor: .tertiarySystemFill), in: .rect(cornerRadius: 14))
-        }
-        .buttonStyle(PressStyle())
-        .disabled(app.isBuildingRadio)
-        .accessibilityHint("Replaces what’s next with similar songs")
     }
 }
 
@@ -552,6 +536,7 @@ private struct DJPanel: View {
             DJSwitch()
             switch app.dj {
             case .running:
+                MixNow()
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: Space.s) { teaching; Spacer(minLength: 0); nextSection }
                     VStack(alignment: .leading, spacing: Space.s) { HStack(spacing: Space.s) { teaching }; nextSection }

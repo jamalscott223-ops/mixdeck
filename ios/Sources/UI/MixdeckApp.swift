@@ -69,10 +69,18 @@ struct RootView: View {
     @State private var panels = Panels()
     /// Now Playing has finished sliding in.
     @State private var pageIsOpen = false
+    /// The cover lies over the video while it is paused and for its first moments, when YouTube draws its own title and buttons on it.
+    @State private var isCovered = true
+    private var isResting: Bool {
+        switch player.status {
+        case .playing, .loading: false
+        default: true
+        }
+    }
 
     /// The video is only seen in Now Playing: when the song has one to watch or the user asked for it, or when it has to be tapped.
     private var showsVideo: Bool {
-        app.currentSong != nil && app.showsNowPlaying && pageIsOpen && (app.showsVideo || player.needsTap)
+        app.currentSong != nil && app.showsNowPlaying && pageIsOpen && (player.needsTap || (app.showsVideo && !isCovered))
     }
 
     /// Tapping the tab that is already open goes back to its first page.
@@ -126,6 +134,12 @@ struct RootView: View {
             // Until the page has settled, a still picture stands where the video will be.
             try? await Task.sleep(for: .milliseconds(reduceMotion ? 200 : 350))
             if !Task.isCancelled { pageIsOpen = true }
+        }
+        .task(id: "\(player.videoID ?? "") \(isResting)") {
+            isCovered = true
+            guard !isResting else { return }
+            try? await Task.sleep(for: .seconds(2.5))
+            if !Task.isCancelled { isCovered = false }
         }
         .environment(placement)
         .environment(panels)

@@ -158,6 +158,7 @@ final class AppModel {
         player.onStatus = { [weak self] in self?.updateLockScreen(); self?.stayAwake() }
         player.onRemote = { [weak self] next in if next { self?.skip() } else { self?.back() } }
         player.onTime = { [weak self] now in self?.tick(now) }
+        player.onQuiet = { [weak self] in self?.musicIsOver() }
         if let song = currentSong, let video = song.videoID { loaded = song.id; player.load(video, at: savedPlace(in: song), autoplay: false) }
     }
 
@@ -294,10 +295,14 @@ final class AppModel {
         savePlace()
     }
     func skip() {
+        let plan = shortMix(5), pair = nextPair.map { SongMix.key($0.from.id, $0.to.id) }
         if !counted, heard > 0, heard < 30 { learn(Taste.skipped) }
         closeListen(skipped: true)
         clearRefusals()
-        if queue.advance(automatic: false) != nil { startCurrent() } else if extendSet() { queue.advance(automatic: false); startCurrent() }
+        if queue.advance(automatic: false) != nil {
+            if plan != nil { justMixed = pair }
+            startCurrent(mixed: plan != nil, with: plan)
+        } else if extendSet() { queue.advance(automatic: false); startCurrent() }
         else {
             pause()
             say(waitForSimilar() ? "Finding similar songs…" : "That was the last song in the queue")
@@ -927,7 +932,6 @@ final class AppModel {
     private func stopMixing() {
         dropPicks()
         waitsForSimilar = false
-        player.stopFading()
     }
     private func dropPicks() {
         similarTask?.cancel()
@@ -973,7 +977,7 @@ final class AppModel {
         guard length > 45 else { return say("This song is too short to mix") }
         // Without Auto DJ or a saved mix nothing would happen at the end.
         if plannedMix(from, to) == nil { saveMix(plan, from, to) }
-        let end = length - min(plan.seconds + 1.5, length / 3), place = max(0, min(plan.leaveAt ?? end, end) - 20)
+        let end = length - min(plan.seconds + 1.5 + outro(of: length), length / 3), place = max(0, min(plan.leaveAt ?? end, end) - 20)
         if isPlaying {
             player.seek(to: place)
             if !player.isPlaying { togglePlay() }
@@ -984,25 +988,68 @@ final class AppModel {
         say("The mix starts in about 20 seconds")
     }
 
+    /// Auto DJ is on in either form: picking songs itself, or playing a planned set.
+    var djIsOn: Bool { isMixing || dj == .running }
+
+    /// The song that is on and the one after it, when that one is ready to play.
+    private var nextPair: (from: Song, to: Song)? {
+        guard let from = currentSong, let to = queue.upNext.first.flatMap({ library.song($0.songID) }), to.videoID != nil, !to.unplayable else { return nil }
+        return (from, to)
+    }
+    /// Seconds at the end that Auto DJ leaves out. Many videos end with credits, talking or silence, and a mix there is never heard.
+    private func outro(of length: Double) -> Double { djIsOn && mix.leavesEarly ? min(20, length * 0.1) : 0 }
+
+    /// Where in the song the next mix begins. Nil when there won't be one.
+    var mixesAt: Double? {
+        guard player.canOverlap, player.duration > 45, queue.repeatMode != .one, sleep != .endOfSong,
+              let pair = nextPair, let plan = plannedMix(pair.from.id, pair.to.id) else { return nil }
+        let end = player.duration - min((plan.seconds + 1.5) * player.rate + outro(of: player.duration), player.duration / 3)
+        return plan.leaveAt.map { min($0, end) } ?? end
+    }
+
     /// Goes into the next song a little early, as a DJ would. Any two songs will do, as long as the next one has been found.
     private func blend(at now: Double) {
-        guard player.status == .playing, queue.repeatMode != .one, sleep != .endOfSong, let song = currentSong,
-              let next = queue.upNext.first.flatMap({ library.song($0.songID) }), let video = next.videoID, !next.unplayable,
-              let plan = plannedMix(song.id, next.id) else { return player.stopFading() }
+        guard player.status == .playing, queue.repeatMode != .one, sleep != .endOfSong, let pair = nextPair, let video = pair.to.videoID,
+              let plan = plannedMix(pair.from.id, pair.to.id) else { return }
+        let overlaps = player.canOverlap
+        // Without an overlap an early end is only a cut, so the song plays out, unless the user chose where to leave it.
+        guard overlaps || plan.leaveAt != nil else { return }
         // Lining the beats up takes a moment before the next song is heard.
-        let overlaps = player.canOverlap, early = overlaps ? (plan.seconds + 1.5) * player.rate : plan.seconds
+        let early = overlaps ? (plan.seconds + 1.5) * player.rate + outro(of: player.duration) : 0.2
         switch Handover.at(now, duration: player.duration, early: early, leaveAt: plan.leaveAt) {
-        case .stay: player.stopFading()
+        case .stay: break
         case .go:
-            justMixed = overlaps ? SongMix.key(song.id, next.id) : nil
+            justMixed = overlaps ? SongMix.key(pair.from.id, pair.to.id) : nil
             songEnded(with: overlaps ? plan : nil)
         case .getReady:
-            if overlaps {
-                let start = plan.startAt ?? intro(of: next)
-                player.getReady(video, at: start, free: start == 0 && plan.startAt == nil)
-            } else if player.duration - now <= early + 4, plan.leaveAt == nil { player.fadeOut(over: max(0.2, player.duration - now - early)) }
-            else { player.stopFading() }
+            guard overlaps else { return }
+            let start = plan.startAt ?? intro(of: pair.to)
+            player.getReady(video, at: start, free: start == 0 && plan.startAt == nil)
         }
+    }
+
+    /// A mix that starts right away: for Next with Auto DJ on, and when the music ends before the video does.
+    private func shortMix(_ longest: Double) -> SongMix? {
+        guard djIsOn, mix.blend > 0, player.status == .playing, player.canOverlap, queue.repeatMode != .one, let pair = nextPair else { return nil }
+        var plan = savedMix(pair.from.id, pair.to.id) ?? SongMix()
+        plan.seconds = min(plan.seconds, longest)
+        plan.leaveAt = nil
+        return plan
+    }
+    var canMixNow: Bool { queue.repeatMode != .one && !player.isMixing && nextPair != nil }
+    /// The button: the whole mix, now instead of near the end.
+    func mixNow() {
+        guard let pair = nextPair, let plan = shortMix(SongMix.lengths.upperBound), sleep != .endOfSong else { return skip() }
+        justMixed = SongMix.key(pair.from.id, pair.to.id)
+        var full = plan
+        if savedMix(pair.from.id, pair.to.id) == nil { full.seconds = Double(mix.blend) }
+        songEnded(with: full)
+    }
+    private func musicIsOver() {
+        guard mix.leavesEarly, sleep != .endOfSong, player.duration > 90, player.position > player.duration * 0.6,
+              let pair = nextPair, let plan = shortMix(2) else { return }
+        justMixed = SongMix.key(pair.from.id, pair.to.id)
+        songEnded(with: plan)
     }
 
     // MARK: Comments

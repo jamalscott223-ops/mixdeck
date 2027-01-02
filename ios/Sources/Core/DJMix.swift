@@ -24,12 +24,14 @@ struct DJMix: Codable, Identifiable, Hashable {
     var energy = 0
     /// For songs from the library. Empty means any.
     var genre = ""
-    /// Seconds before its end that a song makes way for the next.
+    /// Seconds two songs play together.
     var blend = 8
+    /// Mixes while the music is still going. Many music videos end with talking, credits or silence.
+    var leavesEarly = true
     /// Seconds skipped at the start of the next song.
     var intro = 0
 
-    enum CodingKeys: String, CodingKey { case id, name, source, staysClose, energy, genre, blend, intro }
+    enum CodingKeys: String, CodingKey { case id, name, source, staysClose, energy, genre, blend, leavesEarly, intro }
 
     /// Marks what Auto DJ added to the queue this way, so songs the user queued are never touched.
     static let mark = UUID(uuidString: "D1D1D1D1-0000-4000-8000-000000000001")!
@@ -78,6 +80,7 @@ extension DJMix {
         energy = min(5, max(0, r.value(.energy, or: 0)))
         genre = r.value(.genre, or: "")
         blend = min(30, max(0, r.value(.blend, or: 8)))
+        leavesEarly = r.value(.leavesEarly, or: true)
         intro = min(30, max(0, r.value(.intro, or: 0)))
     }
 }

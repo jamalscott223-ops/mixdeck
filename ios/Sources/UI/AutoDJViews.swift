@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Off: the user's sections. Reviewing: the planned set, open to edits. Running: what is on and what is next.
+/// Off: one switch for any song, and the way to a planned set. Reviewing: that set, open to edits. Running: what is on and what is next.
 struct AutoDJView: View {
     @Environment(AppModel.self) private var app
     @Environment(Library.self) private var library
@@ -9,31 +9,30 @@ struct AutoDJView: View {
     var body: some View {
         @Bindable var app = app
         List {
-            // Out of the way while a set is planned or playing, so its songs come first.
             if app.dj == .off {
+                Section {
+                    Toggle(isOn: $app.isMixing) { Text("Auto DJ").font(.title3.bold()) }.tint(.dj).padding(.vertical, Space.s)
+                        .accessibilityIdentifier("anySongSwitch")
+                    if app.isMixing, app.currentSong != nil { MixNow() }
+                } footer: {
+                    Text("Play any song. Auto DJ picks what comes next and mixes into it.")
+                }
                 Section { VibeBox().listRowInsets(EdgeInsets()).listRowBackground(Color.clear) }
                 Section {
-                    Toggle("Mix on any song", isOn: $app.isMixing).tint(.dj)
-                    Button("Mix Settings", systemImage: "slider.horizontal.3") { app.open(.mixes) }
+                    Button("Settings", systemImage: "slider.horizontal.3") { app.open(.mixes) }.accessibilityIdentifier("djSettings")
+                    Button("Plan a Set", systemImage: "list.bullet.rectangle") { app.open(.sections) }.disabled(library.data.library.isEmpty)
                 } footer: {
-                    Text("Play anything, and Auto DJ picks what comes next. It is on the player too.")
+                    Text(library.data.library.isEmpty ? "Add songs to your library to plan a set." : "A set is a whole session from your own songs, from warm-up to cooldown.")
                 }
-            }
-            Section { DJSwitch().padding(.vertical, Space.s) }.listRowBackground(Color.dj.opacity(0.14))
-            if library.data.library.isEmpty {
-                empty
             } else {
-                switch app.dj {
-                case .off: DJSetup()
-                case .reviewing: DJPlan()
-                case .running: DJRunning()
-                }
+                Section { DJSwitch().padding(.vertical, Space.s) }.listRowBackground(Color.dj.opacity(0.14))
+                if library.data.library.isEmpty { empty } else if app.dj == .reviewing { DJPlan() } else { DJRunning() }
             }
         }
         .navigationTitle("Auto DJ")
         .environment(\.editMode, $editing)
         .toolbar {
-            if !library.data.library.isEmpty { EditToggle(editing: $editing) }
+            if app.dj != .off, !library.data.library.isEmpty { EditToggle(editing: $editing) }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if app.dj == .reviewing, !library.data.library.isEmpty { startBar }
@@ -148,7 +147,7 @@ private struct DJSetup: View {
         } header: {
             SetHeader(title: "Sections", detail: on.isEmpty ? nil : spokenLength(Double(minutes) * 60))
         } footer: {
-            Text(on.isEmpty ? "Turn on at least one section to plan a set." : "Plays from top to bottom. Turn on Auto DJ to see the songs before anything plays.")
+            Text(on.isEmpty ? "Turn on at least one section to plan a set." : "Plays from top to bottom. You see the songs before anything plays.")
         }
     }
 }
@@ -201,10 +200,14 @@ struct SectionsList: View {
                 Section { Button("Plan Again With These Sections") { app.replan(); dismiss() } } footer: { Text("Replaces the planned set, including your edits to it.") }
             case .running:
                 Section { Button("Rebuild the Rest of the Set") { app.refreshSet(); dismiss() } } footer: { Text("Songs you queued yourself stay.") }
-            case .off: EmptyView()
+            case .off:
+                Section {
+                    Button("See the Songs") { app.setDJ(true); dismiss() }.disabled(!library.data.sections.contains(where: \.isOn))
+                        .accessibilityIdentifier("planSetButton")
+                }
             }
         }
-        .navigationTitle("Sections")
+        .navigationTitle(app.dj == .off ? "Plan a Set" : "Sections")
         .environment(\.editMode, $editing)
         .toolbar { EditToggle(editing: $editing) }
     }

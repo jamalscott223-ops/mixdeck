@@ -1,66 +1,73 @@
 import SwiftUI
 
-/// Auto DJ on the player: one tap turns it on for whatever is playing, another turns it off.
+/// Auto DJ on the player: one tap turns it on for whatever is playing, another turns it off. Below it is what it will do next.
 struct MixBar: View {
     @Environment(AppModel.self) private var app
-    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(WebPlayer.self) private var player
 
     var body: some View {
-        HStack(spacing: Space.s) {
-            Button { app.isMixing.toggle() } label: {
-                HStack(spacing: Space.m) {
-                    Image(systemName: "dial.medium").font(.title3.weight(.semibold))
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Auto DJ").font(.subheadline.weight(.semibold))
-                        if !typeSize.isAccessibilitySize {
-                            Text(status).font(.caption).foregroundStyle(app.isMixing ? AnyShapeStyle(Color.black.opacity(0.7)) : AnyShapeStyle(.secondary)).lineLimit(1)
-                        }
+        VStack(spacing: Space.s) {
+            HStack(spacing: Space.s) {
+                Button { app.isMixing.toggle() } label: {
+                    HStack(spacing: Space.m) {
+                        Image(systemName: "dial.medium").font(.title3.weight(.semibold))
+                        Text("Auto DJ").font(.headline)
+                        Spacer(minLength: 0)
+                        Text(app.isMixing ? "On" : "Off").font(.subheadline.weight(.bold))
                     }
-                    Spacer(minLength: 0)
-                    Text(app.isMixing ? "On" : "Off").font(.subheadline.weight(.bold))
+                    .foregroundStyle(app.isMixing ? AnyShapeStyle(Color.black) : AnyShapeStyle(.primary))
+                    .padding(.horizontal, Space.m).frame(maxWidth: .infinity, minHeight: 48)
+                    .background(app.isMixing ? AnyShapeStyle(Color.dj) : AnyShapeStyle(Color(uiColor: .tertiarySystemFill)), in: .rect(cornerRadius: 14))
+                    .contentShape(.rect)
                 }
-                .foregroundStyle(app.isMixing ? AnyShapeStyle(Color.black) : AnyShapeStyle(.primary))
-                .padding(.horizontal, Space.m).frame(maxWidth: .infinity, minHeight: 48)
-                .background(app.isMixing ? AnyShapeStyle(Color.dj) : AnyShapeStyle(Color(uiColor: .tertiarySystemFill)), in: .rect(cornerRadius: 14))
-                .contentShape(.rect)
+                .accessibilityLabel("Auto DJ")
+                .accessibilityValue(app.isMixing ? "On" : "Off")
+                .accessibilityHint("Mixes each song into the next")
+                .accessibilityIdentifier("mixButton")
+                Button { app.open(.mixes) } label: {
+                    Image(systemName: "slider.horizontal.3").font(.body.weight(.semibold))
+                        .frame(width: 48, height: 48)
+                        .background(Color(uiColor: .tertiarySystemFill), in: .rect(cornerRadius: 14))
+                }
+                .accessibilityLabel("Auto DJ settings")
             }
-            .accessibilityLabel("Auto DJ")
-            .accessibilityValue(app.isMixing ? "On" : "Off")
-            .accessibilityHint("Picks what plays after this song")
-            .accessibilityIdentifier("mixButton")
-            Button { app.open(.mixes) } label: {
-                Image(systemName: "slider.horizontal.3").font(.body.weight(.semibold))
-                    .frame(width: 48, height: 48)
-                    .background(Color(uiColor: .tertiarySystemFill), in: .rect(cornerRadius: 14))
-            }
-            .accessibilityLabel("Auto DJ settings")
+            if app.isMixing { MixNow() }
         }
         .buttonStyle(PressStyle())
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .sensoryFeedback(.impact(weight: .medium), trigger: app.isMixing)
     }
-
-    private var status: String {
-        guard app.isMixing else { return "Tap to keep the music going" }
-        if app.queue.repeatMode == .one { return "Repeating this song" }
-        guard let next = app.queue.upNext.first else { return "Picks what plays next" }
-        return app.library.song(next.songID).map { "Next: \($0.title)" } ?? app.mix.name
-    }
 }
 
-/// Tells Auto DJ straight out what it otherwise learns from listening.
-struct MixTeacher: View {
+/// What Auto DJ is about to do, and the button that makes it do so now.
+struct MixNow: View {
     @Environment(AppModel.self) private var app
+    @Environment(WebPlayer.self) private var player
+
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.s) {
-            HStack(spacing: Space.s) {
-                Button("Less", systemImage: "hand.thumbsdown") { app.teach(more: false) }.accessibilityLabel("Less like this")
-                Button("More", systemImage: "hand.thumbsup") { app.teach(more: true) }.accessibilityLabel("More like this")
+        HStack(spacing: Space.m) {
+            Text(status).font(.footnote).foregroundStyle(.secondary).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("mixStatus")
+            Button { app.mixNow() } label: {
+                Label(player.isMixing ? "Mixing…" : "Mix Now", systemImage: "arrow.triangle.merge").font(.subheadline.weight(.semibold)).lineLimit(1).fixedSize()
+                    .foregroundStyle(.dj)
+                    .padding(.horizontal, Space.m).frame(minHeight: 44)
+                    .background(Color.dj.opacity(0.16), in: .capsule)
             }
-            .buttonStyle(.bordered).tint(.dj).font(.subheadline.weight(.medium))
-            Text("Auto DJ also learns from what you finish, skip and like.").font(.footnote).foregroundStyle(.secondary)
+            .buttonStyle(PressStyle())
+            .disabled(!app.canMixNow)
+            .accessibilityIdentifier("mixNowButton")
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var status: String {
+        if app.queue.repeatMode == .one { return "Repeating this song" }
+        guard let next = app.queue.upNext.first.flatMap({ app.library.song($0.songID) }) else { return "Finding the next song…" }
+        if player.isMixing { return "Mixing into this song" }
+        if let at = app.mixesAt { return "Mixes into \(next.title) at \(clock(at))" }
+        // Said plainly, so a song that only follows on isn't taken for a mix that went wrong.
+        if player.status == .playing, player.soundState == .unavailable { return "Can’t mix this one. \(next.title) plays after it." }
+        return "Next: \(next.title)"
     }
 }
 
@@ -68,6 +75,7 @@ struct MixTeacher: View {
 struct MixSettings: View {
     @Environment(AppModel.self) private var app
     @Environment(Library.self) private var library
+    @Environment(WebPlayer.self) private var player
     /// What the songs were picked by when the page opened.
     @State private var before: [String]?
 
@@ -83,7 +91,14 @@ struct MixSettings: View {
             Section {
                 Toggle("Auto DJ", isOn: $app.isMixing).tint(.dj)
             } footer: {
-                Text("Works on any song. It picks what plays next until you turn it off, which also takes its picks out of the queue. Songs you queued stay. It gets to know you from what you finish, skip and like, and all of that stays on this iPhone.")
+                Text("Works on any song. It picks what comes next and mixes into it. It learns from what you finish, skip and like.")
+            }
+            if index != nil {
+                Section("Mixing") {
+                    Picker("Mix length", selection: bind(\.blend)) { ForEach(DJMix.blends, id: \.self) { Text($0 == 0 ? "Off" : "\($0) seconds").tag($0) } }
+                    if mix.blend > 0 { Toggle("Mix before the outro", isOn: bind(\.leavesEarly)).tint(.dj) }
+                    Picker("Skip intros", selection: bind(\.intro)) { ForEach(DJMix.intros, id: \.self) { Text($0 == 0 ? "Off" : "\($0) seconds").tag($0) } }
+                }
             }
             Section("Your Mixes") {
                 ForEach(library.data.mixes) { one in
@@ -125,16 +140,17 @@ struct MixSettings: View {
                     }
                 }
                 Section {
-                    Picker("Leave songs early", selection: bind(\.blend)) { ForEach(DJMix.blends, id: \.self) { Text($0 == 0 ? "Off" : "\($0) seconds").tag($0) } }
-                    Picker("Skip intros", selection: bind(\.intro)) { ForEach(DJMix.intros, id: \.self) { Text($0 == 0 ? "Off" : "\($0) seconds").tag($0) } }
-                } header: {
-                    Text("Mixing")
+                    DisclosureGroup("DJ Report") {
+                        Text(player.report.isEmpty ? "Nothing yet. Play two songs with Auto DJ on." : player.report.suffix(20).joined(separator: "\n"))
+                            .font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                        ShareLink("Share Report", item: player.report.joined(separator: "\n")).disabled(player.report.isEmpty)
+                    }
                 } footer: {
-                    Text("Each song makes way a little early and the next starts right away. To let them play over each other, turn on Crossfade under Settings, Equalizer and Crossfade.")
+                    Text("What the last mixes did, for when one goes wrong. It names no songs.")
                 }
             }
         }
-        .navigationTitle("Auto DJ Mix")
+        .navigationTitle("Auto DJ Settings")
         .navigationBarTitleDisplayMode(.inline)
         .scrollDismissesKeyboard(.interactively)
         .onAppear { if before == nil { before = mix.choices } }
