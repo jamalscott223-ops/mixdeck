@@ -448,7 +448,12 @@ struct SongActions {
         app.library.save([song.id])
         app.open(.playlist(app.library.createPlaylist("New Playlist", songs: [song.id])))
     }
-    func remove(from playlist: UUID) { app.library.editPlaylist(playlist) { $0.songIDs.removeAll { $0 == song.id } } }
+    func remove(from playlist: UUID) {
+        let library = app.library, id = song.id
+        guard let before = library.playlist(playlist)?.songIDs else { return }
+        library.editPlaylist(playlist) { list in list.songIDs.removeAll { $0 == id } }
+        app.say("Removed from playlist") { library.editPlaylist(playlist) { $0.songIDs = before } }
+    }
     func save() { keep(); app.library.save([song.id]); app.say("Added to Library") }
     func unsave() { app.library.unsave([song.id]); app.say("Removed from Library") }
     func copyLink() { UIPasteboard.general.url = song.watchURL; app.say("Link copied") }
