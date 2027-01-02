@@ -625,6 +625,12 @@ final class SavedDataTests: XCTestCase {
         let mix = DJMix(name: "M", source: .new, staysClose: true, energy: 4, genre: "rap", blend: 12, leavesEarly: false, intro: 5)
         XCTAssertEqual(try roundTrip(mix), mix)
         try assertSavesEverything(mix)
+        let comment = SongComment(at: 12.5, text: "Hi", date: Date(timeIntervalSinceReferenceDate: 1000), author: .init(id: "p", name: "ann"), parent: UUID(), likes: 2, isLiked: true, isShared: true)
+        XCTAssertEqual(try roundTrip(comment), comment)
+        try assertSavesEverything(comment)
+        let task = CommentTask(kind: .edit, song: "a", comment: comment.id, text: "Ho")
+        XCTAssertEqual(try roundTrip(task), task)
+        try assertSavesEverything(task)
         try assertSavesEverything(Snapshot())
     }
 

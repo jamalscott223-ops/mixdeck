@@ -10,6 +10,7 @@ struct SettingsView: View {
             AccountSettings()
             BackupSettings()
             TasteSettings()
+            CommentSettings()
             UpdateSettings()
             AboutSection()
         }
@@ -219,6 +220,7 @@ private struct UpdateSettings: View {
 // MARK: - About
 
 private struct AboutSection: View {
+    @Environment(AppModel.self) private var app
     private var version: String {
         let info = Bundle.main.infoDictionary
         return "\(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))"
@@ -252,6 +254,9 @@ private struct AboutSection: View {
         sent("Your accounts", "If you sign in to Spotify or Apple Music, you do that on their own website, which keeps you signed in as it would in Safari. YouTube uses Google’s sign-in, and Mixdeck may only look at your playlists. Sign out here to remove it.")
         sent("MusicBrainz", "Artist names from your library, to find genres.")
         sent("LRCLIB", "The song’s title and artist when you open Lyrics.")
+        if app.commentBook.isShared {
+            sent("Supabase", "Keeps the comments everybody sees: your username, the comments, likes and reports you send, and which song’s comments you open. An anonymous account, without your name or email, marks which ones are yours.")
+        }
     }
 
     private func sent(_ service: String, _ what: String) -> some View {

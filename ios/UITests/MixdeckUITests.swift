@@ -194,8 +194,22 @@ final class MixdeckUITests: XCTestCase {
         field.typeText("Best part")
         shot("36 Writing a comment")
         app.buttons["Post Comment"].tap()
+        // The first comment asks for a username, once.
+        let username = app.textFields["usernameField"].firstMatch
+        XCTAssertTrue(username.waitForExistence(timeout: 5), "The first comment should ask for a username")
+        enter("tester_1", in: username)
+        shot("36a Choosing a username")
+        app.buttons["usernameDone"].firstMatch.tap()
         XCTAssertTrue(labelled("CONTAINS", "Best part").waitForExistence(timeout: 5), "The comment should be in the list")
         shot("36b Comments")
+        app.buttons["Like Comment"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Unlike Comment"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Reply to tester_1"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Cancel Reply"].firstMatch.waitForExistence(timeout: 5))
+        enter("Agreed", in: field)
+        app.buttons["Post Comment"].tap()
+        XCTAssertTrue(labelled("CONTAINS", "Agreed").waitForExistence(timeout: 5), "The reply should be in the list")
+        shot("36c A reply")
 
         app.segmentedControls.buttons["Playing"].tap()
         mix.tap()
