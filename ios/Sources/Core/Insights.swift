@@ -77,6 +77,31 @@ enum Lyrics: Equatable {
         return found.sorted { $0.0 < $1.0 }.enumerated().map { LyricLine(id: $0.offset, time: $0.element.0, text: $0.element.1) }
     }
 
+    /// Spreads plain lyrics over a song of this length, for words that come without times. It is a guess: longer lines take longer,
+    /// blank lines and headings like "[Chorus]" are pauses, and the song starts and ends with a little music.
+    /// Empty when the length isn't known.
+    static func guess(_ text: String, length: Double) -> [LyricLine] {
+        guard length.isFinite, length > 0 else { return [] }
+        let rows = text.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            .components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+        var starts: [(at: Double, text: String)] = []
+        var total = 0.0, wasBlank = false
+        for row in rows {
+            if row.isEmpty {
+                if !wasBlank { total += 2 }   // several blank lines are still one pause
+            } else {
+                starts.append((at: total, text: row))
+                let isHeading = row.hasPrefix("[") && row.hasSuffix("]")
+                total += isHeading ? 1 : 1.5 + 0.35 * Double(row.split(separator: " ").count)
+            }
+            wasBlank = row.isEmpty
+        }
+        guard total > 0 else { return [] }
+        let intro = min(12, length * 0.06), outro = min(15, length * 0.07)
+        let scale = (length - intro - outro) / total
+        return starts.enumerated().map { LyricLine(id: $0.offset, time: intro + $0.element.at * scale, text: $0.element.text) }
+    }
+
     static func current(_ lines: [LyricLine], at time: Double) -> Int? { lines.last { $0.time <= time }?.id }
 }
 

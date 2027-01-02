@@ -134,6 +134,68 @@ final class InsightTests: XCTestCase {
         XCTAssertEqual(web.urls.count, 2)
     }
 
+    func testSyncedLyricsWinOverPlainOnes() async throws {
+        let web = FakeWeb { _ in (200, #"[{"duration":200,"plainLyrics":"Plain"},{"duration":290,"syncedLyrics":"[00:01.00] far"},{"duration":240,"syncedLyrics":"[00:01.00] near"}]"#) }
+        let found = try await LyricsService(send: web.send).lyrics(for: song("a"))
+        XCTAssertEqual(found, .synced([LyricLine(id: 0, time: 1, text: "near")]))
+        XCTAssertEqual(web.urls.count, 1, "A good answer ends the search")
+    }
+
+    func testLyricsTitlesAreCleaned() {
+        let titles = ["Nino Paid - Real Life (Official Video)": "Nino Paid - Real Life", "Real Life [Lyrics]": "Real Life", "Real Life | visualizer": "Real Life",
+                      "Real Life prod. by Someone": "Real Life", "Real Life (prod. Someone)": "Real Life", "Real Life Official Music Video": "Real Life",
+                      "Real Life - Remastered 2011": "Real Life", "Real Life (Live)": "Real Life (Live)", "Official Video": "Official Video", "Video Games": "Video Games"]
+        for (title, short) in titles { XCTAssertEqual(LyricsService.cleaned(title), short) }
+    }
+
+    func testLyricsAsksInOrder() {
+        func asks(_ title: String, _ artist: String) -> [String] {
+            LyricsService.asks(for: Song(id: "a", title: title, artist: artist)).map { "\($0.artist)/\($0.title)" }
+        }
+        XCTAssertEqual(asks("Nino Paid - Real Life (Official Video)", "NinoPaidVEVO"), ["Nino Paid/Real Life"])
+        XCTAssertEqual(asks("Nino Paid - Real Life (Official Video)", "Some Channel"), ["Some Channel/Nino Paid - Real Life", "Nino Paid/Real Life"])
+        XCTAssertEqual(asks("Real Life (feat. Guest)", "Nino Paid, Guest"), ["Nino Paid, Guest/Real Life (feat. Guest)", "Nino Paid/Real Life"])
+        XCTAssertEqual(asks("Real Life", ""), [])
+    }
+
+    func testLyricsFreeSearchTakesOnlyTheSameSong() async throws {
+        let wrong = #"{"trackName":"Title a Again","artistName":"Artist","duration":200,"syncedLyrics":"[00:01.00] wrong"}"#
+        let other = #"{"trackName":"Title a","artistName":"Nobody","duration":200,"syncedLyrics":"[00:01.00] other"}"#
+        let right = #"{"trackName":"Title A (Official Audio)","artistName":"The Artist","duration":230,"plainLyrics":"Right"}"#
+        let web = FakeWeb { url in (200, url.absoluteString.contains("?q=") ? "[\(wrong),\(other),\(right)]" : "[]") }
+        let found = try await LyricsService(send: web.send).lyrics(for: song("a"))
+        XCTAssertEqual(found, .plain("Right"))
+        XCTAssertEqual(web.urls.count, 2)
+        XCTAssertEqual(web.count("?q="), 1, "The free search comes last, once")
+    }
+
+    func testGuessedLyricsFillTheSong() {
+        let text = "[Verse]\r\nOne two three\r\n\r\n\r\nOne two three\r\nOne two three four five six\r\nEnd\n"
+        let lines = Lyrics.guess(text, length: 200)
+        XCTAssertEqual(lines.map(\.text), ["[Verse]", "One two three", "One two three", "One two three four five six", "End"])
+        XCTAssertEqual(lines.map(\.id), Array(0..<5))
+        XCTAssertEqual(lines[0].time, 12, accuracy: 0.001, "A little music comes first")
+        XCTAssertLessThan(lines[4].time, 186, "The last line is heard before the music ends")
+        let gaps = zip(lines.dropFirst(), lines).map { $0.time - $1.time }
+        XCTAssertGreaterThan(gaps[1], gaps[0], "A heading is short")
+        XCTAssertGreaterThan(gaps[1], gaps[2], "A blank line is a pause")
+        XCTAssertGreaterThan(gaps[3], gaps[2], "More words take longer")
+        XCTAssertEqual(Lyrics.guess(text, length: 400)[0].time, 12, accuracy: 0.001, "The start is never long")
+        XCTAssertEqual(Lyrics.guess(text, length: 0), [])
+        XCTAssertEqual(Lyrics.guess(" \n\n", length: 200), [])
+    }
+
+    func testLyricsWebSearch() {
+        let url = LyricsService.webSearch(for: Song(id: "a", title: "On & On (Lyrics)", artist: "A+B"))
+        XCTAssertEqual(url.absoluteString, "https://www.google.com/search?q=A%2BB%20On%20%26%20On%20lyrics")
+    }
+
+    func testSavingPower() {
+        XCTAssertFalse(PowerSaver.isNeeded(lowPower: false, heat: .fair))
+        XCTAssertTrue(PowerSaver.isNeeded(lowPower: true, heat: .nominal))
+        XCTAssertTrue(PowerSaver.isNeeded(lowPower: false, heat: .serious))
+    }
+
     func testMusicBrainzHelpers() {
         XCTAssertEqual(MusicBrainz.mainArtist("Drake, 21 Savage"), "Drake")
         XCTAssertEqual(MusicBrainz.mainArtist("Janji feat. Johnning"), "Janji")
