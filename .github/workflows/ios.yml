@@ -222,6 +222,19 @@ jobs:
             echo "::warning::Mixdeck was not running 10 seconds after launch. Check launch.png."
           fi
 
+      # For its first half hour a new simulator starts so much of its own that the app sometimes got no time to run for
+      # 30 seconds or more, and tests failed on that.
+      - name: Let the machine settle
+        if: ${{ !cancelled() && steps.test-build.outcome == 'success' }}
+        run: |
+          for _ in $(seq 40); do
+            load=$(sysctl -n vm.loadavg | awk '{print int($2)}')
+            echo "$(date +%T) load $load"
+            if [ "$load" -lt 60 ]; then exit 0; fi
+            sleep 15
+          done
+          echo "::notice::The machine is still busy. Running the UI tests anyway."
+
       # Last, so a network hiccup here cannot hide the results above. A failure still fails
       # the job and blocks the release.
       - name: Run UI tests
