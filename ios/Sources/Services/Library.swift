@@ -249,6 +249,16 @@ final class Library {
         return s
     }
 
+    /// A song picked on SoundCloud itself. It plays there even when YouTube has it too.
+    static func song(onSoundCloud t: ImportedTrack, known: [String: Song]) -> Song? {
+        guard let id = t.soundCloud else { return nil }
+        var s = known[id] ?? Song(id: id, title: t.title, artist: t.artist, duration: t.duration)
+        if s.duration == nil { s.duration = t.duration }
+        if s.art == nil { s.art = t.art }
+        if s.soundCloud == nil { s.soundCloud = id }
+        return s
+    }
+
     /// The songs of a list from elsewhere, remembered but not added to the library. One the user already has is used as it is.
     func songs(from tracks: [ImportedTrack]) -> [Song] {
         let owned = librarySongs, all = data.songs

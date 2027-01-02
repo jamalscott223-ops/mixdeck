@@ -357,6 +357,10 @@ final class MixdeckUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Next song"].firstMatch.waitForExistence(timeout: 20), "The video should open in Mixdeck’s player")
         shot("24 Playing from search")
 
+        // Only the first few show until the rest are asked for.
+        let rest = app.buttons["More from YouTube"]
+        for _ in 0..<6 where !(rest.exists && rest.isHittable) { app.swipeUp(velocity: .slow) }
+        if rest.exists, rest.isHittable { rest.tap() }
         for _ in 0..<8 where !(more.exists && more.isHittable) { app.swipeUp() }
         more.tap()
         XCTAssertTrue(app.navigationBars["YouTube"].waitForExistence(timeout: 5))

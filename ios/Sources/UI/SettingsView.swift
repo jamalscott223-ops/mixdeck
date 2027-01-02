@@ -247,7 +247,7 @@ private struct AboutSection: View {
     @ViewBuilder private var privacy: some View {
         Text("Mixdeck has no account, ads or tracking of its own. Your library, history and stats stay on this iPhone. It only sends what each service needs:").font(.subheadline)
         sent("YouTube", "What you type in Search, the moods you ask Auto DJ for, the titles and artists of imported songs it has to find, and the videos and playlists you open. YouTube’s player may also collect data and use cookies.")
-        sent("Spotify, SoundCloud, Deezer, TIDAL and Musi", "The links you import. SoundCloud also gets your playlist searches, and plays songs YouTube doesn’t have. Deezer gets your artist searches, the artist Auto DJ or a radio starts from, and once a day the artists you follow or play most, for the suggestions on Home.")
+        sent("Spotify, SoundCloud, Deezer, TIDAL and Musi", "The links you import. SoundCloud also gets your song and playlist searches, and plays the songs you pick there and ones YouTube doesn’t have. Deezer gets your artist searches, the artist Auto DJ or a radio starts from, and once a day the artists you follow or play most, for the suggestions on Home.")
         sent("Apple", "Your album searches, your country for the charts, and the Apple Music links you import.")
         sent("Your accounts", "If you sign in to Spotify or Apple Music, you do that on their own website, which keeps you signed in as it would in Safari. YouTube uses Google’s sign-in, and Mixdeck may only look at your playlists. Sign out here to remove it.")
         sent("MusicBrainz", "Artist names from your library, to find genres.")

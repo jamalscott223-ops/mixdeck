@@ -144,8 +144,7 @@ struct SharePages {
             guard let title = item["title"] as? String else { return nil }
             let whole = Self.milliseconds(item["full_duration"]) ?? Self.milliseconds(item["duration"])
             var track = Self.uploaded(title, by: PageData.at(item, "user", "username") as? String ?? "", duration: whole, art: item["artwork_url"] as? String)
-            // Without an account SoundCloud plays only half a minute of these.
-            if item["policy"] as? String != "SNIP", let id = (item["id"] as? NSNumber)?.int64Value { track.soundCloud = SoundCloud.id(id) }
+            if Self.playsWhole(item), let id = (item["id"] as? NSNumber)?.int64Value { track.soundCloud = SoundCloud.id(id) }
             return track
         }
         if let sound = part("sound") {
@@ -168,6 +167,19 @@ struct SharePages {
         }
         let tracks = found.compactMap { $0 }
         return ImportedPlaylist(name: list["title"] as? String ?? "SoundCloud", source: "SoundCloud", tracks: tracks, unavailable: items.count - tracks.count)
+    }
+
+    /// Without an account SoundCloud plays only half a minute of some songs. Others are blocked in this country or kept off other apps.
+    private static func playsWhole(_ sound: [String: Any]) -> Bool {
+        if ["SNIP", "BLOCK"].contains(sound["policy"] as? String ?? "") { return false }
+        return (sound["embeddable_by"] as? String ?? "all") == "all"
+    }
+
+    /// One song from its own page. Nil when it can't be played whole here.
+    func soundCloudSong(_ url: URL) async throws -> ImportedTrack? {
+        let list = try await soundCloud(url, { _, _ in })
+        guard let track = list.tracks.first, track.soundCloud != nil else { return nil }
+        return track
     }
 
     private func soundCloudTrack(_ id: Int64) async throws -> ImportedTrack? {
@@ -338,16 +350,64 @@ struct Catalog {
         return Self.unique(found)
     }
 
-    /// SoundCloud writes its results as plain links for browsers without scripts.
     func soundCloudPlaylists(_ words: String) async throws -> [FoundList] {
         let page = String(decoding: try await load("https://soundcloud.com/search/sets", ["q": words], "SoundCloud"), as: UTF8.self)
-        return Self.unique(page.components(separatedBy: #"<li><h2><a href=""#).dropFirst().compactMap { row in
-            guard let quote = row.firstIndex(of: "\""), let title = PageData.between(row, ">", "</a>").map(PageData.text), !title.isEmpty else { return nil }
-            let path = String(row[..<quote])
-            guard path.hasPrefix("/"), path.contains("/sets/") else { return nil }
-            let user = path.split(separator: "/").first.map(String.init) ?? ""
-            return FoundList(title: title, detail: user, artwork: nil, link: "https://soundcloud.com" + path)
+        return Self.unique(Self.soundCloudLinks(in: page).compactMap { found in
+            guard !found.title.isEmpty, found.path.contains("/sets/") else { return nil }
+            let user = found.path.split(separator: "/").first.map(String.init) ?? ""
+            return FoundList(title: found.title, detail: user, artwork: nil, link: "https://soundcloud.com" + found.path)
         })
+    }
+
+    /// The addresses of the songs SoundCloud finds, best first. Their pages say the rest.
+    func soundCloudSongs(_ words: String) async throws -> [URL] {
+        let page = String(decoding: try await load("https://soundcloud.com/search/sounds", ["q": words], "SoundCloud"), as: UTF8.self)
+        // The links to its own searches are there even when nothing was found.
+        guard page.contains(#"<a href="/search/sounds">"#) else { throw AppError.message("SoundCloud’s results couldn’t be read. Try again.") }
+        var seen = Set<URL>()
+        return Self.soundCloudLinks(in: page).compactMap { found in
+            guard !found.path.contains("/sets/"), case .page(.soundCloud(let url))? = ImportLink.parse("https://soundcloud.com" + found.path),
+                  seen.insert(url).inserted else { return nil }
+            return url
+        }
+    }
+
+    /// Reads songs from their pages, all at once but kept in order. Leaves out those that don't play whole here.
+    /// Throws only when none of the pages could be read.
+    func soundCloudSongs(at links: [URL]) async throws -> [ImportedTrack] {
+        let pages = SharePages(send: send)
+        var found: [Int: ImportedTrack] = [:]
+        var read = 0
+        var trouble: Error?
+        await withTaskGroup(of: (Int, Result<ImportedTrack?, Error>).self) { group in
+            for (i, link) in links.enumerated() {
+                group.addTask {
+                    do {
+                        let track = try await pages.soundCloudSong(link)
+                        return (i, .success(track))
+                    } catch { return (i, .failure(error)) }
+                }
+            }
+            for await (i, result) in group {
+                switch result {
+                case .success(let track):
+                    read += 1
+                    if let track { found[i] = track }
+                case .failure(let error): trouble = error
+                }
+            }
+        }
+        try Task.checkCancellation()
+        if read == 0, let trouble { throw trouble }
+        return found.sorted { $0.key < $1.key }.map(\.value)
+    }
+
+    /// SoundCloud writes its results as plain links for browsers without scripts.
+    private static func soundCloudLinks(in page: String) -> [(path: String, title: String)] {
+        page.components(separatedBy: #"<li><h2><a href=""#).dropFirst().compactMap { row -> (path: String, title: String)? in
+            guard let quote = row.firstIndex(of: "\""), row.hasPrefix("/") else { return nil }
+            return (path: String(row[..<quote]), title: PageData.between(row, ">", "</a>").map(PageData.text) ?? "")
+        }
     }
 
     /// Deezer's public search, which has photos of artists. Opening one lists the artist's top songs.

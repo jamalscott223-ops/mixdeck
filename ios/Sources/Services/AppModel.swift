@@ -651,7 +651,7 @@ final class AppModel {
         refusals += 1
         // Stop after several in a row rather than racing through the whole queue.
         guard refusals < 5 else { say("Several songs in a row can’t play here."); return halt(on: song) }
-        say(reason ?? "Skipped “\(song.title)”: YouTube won’t play it here")
+        say(reason ?? "Skipped “\(song.title)”: \(song.isOnSoundCloud ? "SoundCloud" : "YouTube") won’t play it here")
         if isGoingBack, queue.goBack() != nil { return startCurrent() }
         isGoingBack = false
         if queue.advance(automatic: false) != nil { startCurrent() }
