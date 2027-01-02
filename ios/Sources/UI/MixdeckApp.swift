@@ -7,6 +7,8 @@ struct MixdeckApp: App {
     @Environment(\.scenePhase) private var phase
     @AppStorage(Appearance.key) private var appearance = Appearance.dark
 
+    init() { StallLog.start() }
+
     var body: some Scene {
         WindowGroup {
             RootView()

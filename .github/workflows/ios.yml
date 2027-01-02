@@ -27,7 +27,11 @@ jobs:
     name: Test and build IPA
     # Intel, because jobs for the Apple silicon runners (macos-26) were timing out in the queue.
     # Both images carry the same Xcode. The app itself is still built for arm64 iPhones.
-    runs-on: macos-26-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     env:
       # Must be installed on the macos-26-intel image:
@@ -124,18 +128,14 @@ jobs:
           R="$RUNNER_TEMP/results"
           cat > "$RUNNER_TEMP/watch.sh" <<'SH'
           R="$1"; echo "recorder started" > "$R/cpu.txt"
-          while sleep 6; do
-            pid=$(pgrep -f '/Mixdeck.app/Mixdeck( |$)' | head -1)
-            [ -n "$pid" ] || continue
-            cpu=$(ps -o %cpu= -p "$pid" | tr -d ' ')
-            t=$(date +%H%M%S); echo "$t pid $pid cpu $cpu load $(sysctl -n vm.loadavg)" >> "$R/cpu.txt"
-            sudo sample "$pid" 2 -mayDie -file "$R/sample-$t.txt" >> "$R/sampler.log" 2>&1
+          while sleep 10; do
+            { echo "== $(date +%H:%M:%S) load $(sysctl -n vm.loadavg) free $(memory_pressure -Q 2>/dev/null | tail -1)"; ps -Aro %cpu=,time=,comm= | head -10 | awk '{n=split($0,a,"/"); print "   " $1, $2, a[n]}'; } >> "$R/cpu.txt" 2>&1
           done
           SH
           bash "$RUNNER_TEMP/watch.sh" "$R" &
           watcher=$!
           result=0
-          for i in $(seq 1 10); do
+          for i in $(seq 1 8); do
             echo "Try $i, $(date +%T)"
             if ! xcodebuild test-without-building -project Mixdeck.xcodeproj -scheme Mixdeck \
               -only-testing:MixdeckUITests/MixdeckUITests/testAutoDJ \
@@ -144,10 +144,10 @@ jobs:
               -resultBundlePath "$R/try$i.xcresult" -parallel-testing-enabled NO > "$R/try$i.log" 2>&1; then
               result=1; echo "::error::Try $i failed, ended $(date +%T)"; grep "error:" "$R/try$i.log" | head -3 || true
             fi
+            if grep -q "idle notification not received" "$R/try$i.log"; then echo "::error::Try $i froze"; [ -d "$R/froze.xcresult" ] || mv "$R/try$i.xcresult" "$R/froze.xcresult"; fi
             rm -rf "$R/try$i.xcresult"
-            if grep -q "idle notification not received" "$R/try$i.log"; then echo "::error::Try $i froze"; break; fi
           done
-          kill $watcher || true; ls "$R" | wc -l; sudo chown -R "$USER" "$R"; exit $result
+          kill $watcher || true; cp /tmp/mixdeck-stalls.txt "$R/stalls.txt" || true; ls "$R" | wc -l; sudo chown -R "$USER" "$R"; exit $result
 
       - name: Collect screenshots taken by tests
         if: ${{ !cancelled() }}
@@ -162,13 +162,13 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
-          name: test-results
+          name: test-results-${{ matrix.os }}
           path: ${{ runner.temp }}/results
           retention-days: 14
 
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
-          name: screenshots
+          name: screenshots-${{ matrix.os }}
           path: ${{ runner.temp }}/screenshots
           retention-days: 14
