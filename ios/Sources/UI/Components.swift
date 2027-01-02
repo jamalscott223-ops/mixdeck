@@ -418,7 +418,7 @@ struct SongRow: View {
     }
 
     private var detail: String {
-        if song.unplayable { return "YouTube won’t play it here" }
+        if song.unplayable { return "\(song.isOnSoundCloud ? "SoundCloud" : "YouTube") won’t play it here" }
         return [song.artist, note].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 

@@ -349,6 +349,16 @@ struct SearchView: View {
     @State private var albums: [FoundList] = []
     @State private var playlists: [FoundList] = []
     @State private var soundCloud: [FoundList] = []
+    /// The first few results from YouTube show until the user asks for the rest, so SoundCloud's aren't far below.
+    @State private var showsAll = false
+    /// SoundCloud answers on its own, so it never holds up YouTube's results.
+    @State private var cloudSongs: [ImportedTrack] = []
+    /// Songs SoundCloud found whose pages haven't been read yet.
+    @State private var cloudLinks: [URL] = []
+    @State private var cloudBusy: Set<SearchScope> = []
+    @State private var cloudDone: Set<SearchScope> = []
+    @State private var cloudFailed = false
+    @State private var cloudTasks: [Task<Void, Never>] = []
     @State private var loaded: Set<SearchScope> = []
     @State private var problem: AppError?
     @State private var task: Task<Void, Never>?
@@ -357,10 +367,11 @@ struct SearchView: View {
     @State private var local: [String] = []
 
     private var showsResults: Bool { !text.isEmpty && asked == text }
+    private var isBlank: Bool { text.allSatisfy(\.isWhitespace) }
 
     var body: some View {
         List {
-            if text.isEmpty {
+            if isBlank {
                 recents
                 browse
             } else if showsResults {
@@ -381,6 +392,7 @@ struct SearchView: View {
             guard !showsResults else { return }
             task?.cancel()
             problem = nil
+            if isBlank { scope = .songs }   // a mood opens playlists, and the next search shouldn't stay there
             if !loaded.contains(scope) { asked = "" }   // stopped midway, so these words have to be searched again
         }
         .task(id: text) { await findLocal() }
@@ -516,20 +528,27 @@ struct SearchView: View {
     }
 
     @ViewBuilder private var online: some View {
-        if let problem {
+        // Either service is enough, so one failing doesn't hide the other.
+        if let problem, scope != .playlists || soundCloud.isEmpty {
             ProblemView(error: problem) { search(in: scope) }.listRowSeparator(.hidden)
-            if scope == .songs { onYouTube("Search on YouTube Instead") }
-        } else if !loaded.contains(scope) {
+            if scope == .songs {
+                onYouTube("Search on YouTube Instead")
+                cloudResults
+            }
+        } else if problem == nil, !loaded.contains(scope) {
             Section {
                 ForEach(0..<7, id: \.self) { _ in LoadingRow() }
             } header: { Text("Searching").accessibilityAddTraits(.updatesFrequently) }
+            if scope == .songs, !cloudSongs.isEmpty { cloudResults }
         } else {
             switch scope {
             case .songs: songResults
             case .artists: lists(artists, header: "Artists", nothing: playlistsEmpty)
             case .albums: lists(albums, header: "Albums", nothing: playlistsEmpty)
             case .playlists:
-                if playlists.isEmpty, soundCloud.isEmpty { playlistsEmpty } else {
+                if playlists.isEmpty, soundCloud.isEmpty {
+                    if cloudBusy.contains(.playlists) { ForEach(0..<7, id: \.self) { _ in LoadingRow() } } else { playlistsEmpty }
+                } else {
                     lists(playlists, header: "YouTube", nothing: nil)
                     lists(soundCloud, header: "SoundCloud", nothing: nil)
                 }
@@ -543,13 +562,44 @@ struct SearchView: View {
         if let top = songs.first {
             Section("Top Result") { TopResult(song: song(for: top)) { play(top) } }
             Section("YouTube") {
-                ForEach(songs.dropFirst()) { v in SongRow(song: song(for: v)) { play(v) } }
-                onYouTube("See More on YouTube")
+                ForEach(songs.dropFirst().prefix(showsAll ? songs.count : Self.few)) { v in SongRow(song: song(for: v)) { play(v) } }
+                if !showsAll, songs.count > Self.few + 1 {
+                    moreButton("More from YouTube") { showsAll = true }
+                } else {
+                    onYouTube("See More on YouTube")
+                }
             }
+            cloudResults
         } else {
-            ContentUnavailableView.search(text: text).listRowSeparator(.hidden)
+            if cloudSongs.isEmpty, !cloudBusy.contains(.songs) { ContentUnavailableView.search(text: text).listRowSeparator(.hidden) }
             onYouTube("Search on YouTube Instead")
+            cloudResults
         }
+    }
+
+    private static let few = 5
+
+    @ViewBuilder private var cloudResults: some View {
+        let isBusy = cloudBusy.contains(.songs)
+        if isBusy || cloudFailed || !cloudSongs.isEmpty {
+            Section("SoundCloud") {
+                ForEach(cloudSongs) { t in
+                    if let s = Library.song(onSoundCloud: t, known: library.data.songs) { SongRow(song: s) { play(s) } }
+                }
+                if isBusy {
+                    ForEach(0..<3, id: \.self) { _ in LoadingRow() }
+                } else if cloudFailed {
+                    Text("SoundCloud isn’t answering right now.").foregroundStyle(.secondary)
+                    Button { askSoundCloud(asked, for: .songs) } label: { Label("Try SoundCloud Again", systemImage: "arrow.clockwise").frame(minHeight: 44) }
+                } else if !cloudLinks.isEmpty {
+                    moreButton("More from SoundCloud") { askSoundCloud(asked, for: .songs) }
+                }
+            }
+        }
+    }
+
+    private func moreButton(_ title: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Label(title, systemImage: "chevron.down").frame(minHeight: 44) }
     }
 
     @ViewBuilder private func lists(_ found: [FoundList], header: String, nothing: AnyView?) -> some View {
@@ -575,6 +625,10 @@ struct SearchView: View {
     private func play(_ v: VideoCandidate) {
         library.remember(v)
         app.play([v.id])
+    }
+    private func play(_ s: Song) {
+        library.keep([s])
+        app.play(s)
     }
 
     /// Waits for a pause in typing, because this looks through the whole library.
@@ -602,7 +656,7 @@ struct SearchView: View {
     }
 
     private func addRecent(_ q: String) {
-        library.data.recentSearches = Array(([q] + library.data.recentSearches.filter { $0 != q }).prefix(10))
+        library.data.recentSearches = Array(([q] + library.data.recentSearches.filter { $0.caseInsensitiveCompare(q) != .orderedSame }).prefix(10))
     }
 
     /// Runs only when the user asks, because the services limit searches.
@@ -616,15 +670,21 @@ struct SearchView: View {
         if case .youtubeVideo(let id)? = link { video = id }
         // Any other link belongs to the import screen.
         if link != nil, video == nil { return app.openImport(q, startNow: true) }
-        // Nothing to do when these results are here already, unless they failed.
-        if q == asked, loaded.contains(wanted), problem == nil { text = q; scope = wanted; return }
+        // Nothing to do when these results are here already. A problem can only be with the others.
+        if q == asked, loaded.contains(wanted) { text = q; problem = nil; scope = wanted; return }
         task?.cancel()
         problem = nil
-        if q != asked { loaded = []; songs = []; artists = []; albums = []; playlists = []; soundCloud = [] }
+        if q != asked {
+            loaded = []; songs = []; artists = []; albums = []; playlists = []; soundCloud = []
+            for old in cloudTasks { old.cancel() }
+            cloudTasks = []; cloudBusy = []; cloudDone = []; cloudFailed = false; cloudSongs = []; cloudLinks = []
+            showsAll = false
+        }
         text = q
         asked = q
         scope = video == nil ? wanted : .songs
         let now = scope, catalog = Catalog(send: app.importer.send), youtube = app.importer.youtube
+        if video == nil, now == .songs || now == .playlists, !cloudDone.contains(now) { askSoundCloud(q, for: now) }
         task = Task {
             do {
                 switch now {
@@ -642,16 +702,9 @@ struct SearchView: View {
                     try Task.checkCancellation()
                     albums = found
                 case .playlists:
-                    // Either service is enough, so one failing doesn't hide the other.
-                    async let second = try? catalog.soundCloudPlaylists(q)
-                    var trouble: Error?
-                    var first: [FoundList] = []
-                    do { first = try await catalog.youTubePlaylists(q) } catch { trouble = error }
-                    let more = await second ?? []
+                    let found = try await catalog.youTubePlaylists(q)
                     try Task.checkCancellation()
-                    if first.isEmpty, more.isEmpty, let trouble { throw trouble }
-                    playlists = first
-                    soundCloud = more
+                    playlists = found
                 }
                 loaded.insert(now)
                 if video == nil { addRecent(q) }
@@ -659,6 +712,48 @@ struct SearchView: View {
                 if Task.isCancelled || error is CancellationError || scope != now { return }
                 problem = error as? AppError ?? .message(error.localizedDescription)
             }
+        }
+    }
+
+    /// SoundCloud's share of a search, or the next few songs of one. Only new words stop it, not a look at another tab.
+    private func askSoundCloud(_ q: String, for part: SearchScope) {
+        guard !cloudBusy.contains(part) else { return }
+        let catalog = Catalog(send: app.importer.send)
+        cloudBusy.insert(part)
+        if part == .songs { cloudFailed = false }
+        cloudTasks.append(Task {
+            do {
+                if part == .songs { try await readCloudSongs(q, catalog) } else {
+                    let found = try await catalog.soundCloudPlaylists(q)
+                    try Task.checkCancellation()
+                    soundCloud = found
+                }
+                cloudDone.insert(part)
+            } catch {
+                if Task.isCancelled { return }   // newer words have taken over
+                if part == .songs { cloudFailed = true }
+            }
+            cloudBusy.remove(part)
+        })
+    }
+
+    private func readCloudSongs(_ q: String, _ catalog: Catalog) async throws {
+        if cloudLinks.isEmpty, cloudSongs.isEmpty {
+            let links = try await catalog.soundCloudSongs(q)
+            try Task.checkCancellation()
+            cloudLinks = links
+        }
+        // Famous songs are often only previews there, so a few more may have to be read to have something to show.
+        var added = 0
+        while added < 3, !cloudLinks.isEmpty {
+            let next = Array(cloudLinks.prefix(Self.few))
+            let found = try await catalog.soundCloudSongs(at: next)
+            try Task.checkCancellation()
+            var have = Set(cloudSongs.compactMap(\.soundCloud))
+            let new = found.filter { t in t.soundCloud.map { have.insert($0).inserted } ?? false }
+            cloudSongs += new
+            cloudLinks.removeFirst(next.count)
+            added += new.count
         }
     }
 }
