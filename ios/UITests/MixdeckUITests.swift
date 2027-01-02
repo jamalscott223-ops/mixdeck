@@ -279,6 +279,7 @@ final class MixdeckUITests: XCTestCase {
         app.swipeDown()
         app.buttons["Reset"].tap()
         XCTAssertEqual(app.descendants(matching: .any)["32 hertz"].value as? String, "0 decibels")
+        for _ in 0..<3 where !(equalizer.exists && equalizer.isHittable) { app.swipeDown() }
         flip("equalizerSwitch", to: false)
         if !crossfade.isHittable { app.swipeUp() }
         flip("crossfadeSwitch", to: false)

@@ -609,6 +609,7 @@ final class SavedDataTests: XCTestCase {
         queue.play(["a", "b", "c"], startingAt: 1)
         queue.append([QueueItem(songID: "d", djSection: section.id)])
         queue.repeatMode = .all
+        queue.shuffle { $0 }   // what it remembers is saved too
         XCTAssertEqual(try roundTrip(song), song)
         XCTAssertEqual(try roundTrip(list), list)
         XCTAssertEqual(try roundTrip(section), section)

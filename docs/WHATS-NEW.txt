@@ -1,7 +1,5 @@
 - The equalizer has two versions: Easy with four buttons, and Advanced with every preset and slider.
 - The video no longer reacts like a YouTube page: a tap pauses and shows the cover. Adverts can still be skipped.
-
-New in 1.6.0:
 - Auto DJ now mixes when you can hear it: Next blends into the next song, Mix Now does it on the spot, and it leaves before silent outros.
 - The player says when the next mix starts, or why a song can't be mixed. It no longer cuts a song short without a mix.
 - On an iPhone that allows only one song at a time, the songs fade out and in.

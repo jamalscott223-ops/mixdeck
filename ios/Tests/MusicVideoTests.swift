@@ -68,7 +68,8 @@ final class MusicVideoTests: XCTestCase {
 
     func testFrameScriptsKnowTheApp() throws {
         for script in FrameScripts.sources(for: try XCTUnwrap(URL(string: "https://app.test"))) {
-            XCTAssertTrue(script.contains("'https://app.test'"))
+            // A script that talks to the page names it. The others only tell the app.
+            XCTAssertEqual(script.contains("'https://app.test'"), script.contains("var app"))
             XCTAssertFalse(script.contains("%APP%"))
         }
     }

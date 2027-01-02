@@ -150,15 +150,18 @@ private struct BandSlider: View {
                 ZStack(alignment: .top) {
                     Capsule().fill(Color(uiColor: .tertiarySystemFill)).frame(width: 4)
                     Capsule().fill(.accent).frame(width: 4, height: abs(top - travel / 2)).offset(y: min(top, travel / 2) + Self.knob / 2)
-                    Circle().fill(.white).shadow(color: .black.opacity(0.3), radius: 2, y: 1).frame(width: Self.knob, height: Self.knob).offset(y: top)
+                    // Only the knob takes the drag, so scrolling the page with a finger on the sliders never changes the sound.
+                    Circle().fill(.white).shadow(color: .black.opacity(0.3), radius: 2, y: 1).frame(width: Self.knob, height: Self.knob)
+                        .contentShape(Rectangle().inset(by: -8))
+                        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("band")).onChanged { drag in
+                            let new = ((1 - (drag.location.y - Self.knob / 2) / travel) * 24 - 12).rounded()
+                            let kept = min(12, max(-12, new))
+                            if kept != gain { gain = kept }
+                        })
+                        .offset(y: top)
                 }
                 .frame(maxWidth: .infinity)
-                .contentShape(.rect)
-                .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
-                    let new = ((1 - (drag.location.y - Self.knob / 2) / travel) * 24 - 12).rounded()
-                    let kept = min(12, max(-12, new))
-                    if kept != gain { gain = kept }
-                })
+                .coordinateSpace(.named("band"))
             }
             Text(label).font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
         }
