@@ -44,7 +44,10 @@ enum Net {
         return try await send(request)
     }
 
-    static func busy(_ status: Int, _ body: Data) -> Bool { [429, 500, 502, 503, 504].contains(status) }
+    static func busy(_ status: Int, _ body: Data) -> Bool { [429, 500, 502, 503, 504].contains(status) || isOverQuota(body) }
+
+    /// Deezer answers too many requests with a normal status and an error in the text.
+    static func isOverQuota(_ body: Data) -> Bool { body.count < 500 && body.range(of: Data("Quota limit exceeded".utf8)) != nil }
 
     /// For services that ask apps to name themselves. Holds nothing about the user.
     static func named(_ url: URL) -> URLRequest {

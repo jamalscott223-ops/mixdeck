@@ -966,6 +966,22 @@ final class NewFeatureTests: XCTestCase {
         XCTAssertEqual(found.last?.detail, "Band · Single")
     }
 
+    func testTooManyArtistSearchesAreNotCalledNoResults() async throws {
+        let refusal = #"{"error":{"type":"Exception","message":"Quota limit exceeded","code":4}}"#
+        XCTAssertTrue(Net.busy(200, Data(refusal.utf8)))
+        XCTAssertFalse(Net.busy(200, Data(#"{"data":[]}"#.utf8)))
+        let none = FakeWeb { _ in (200, #"{"data":[]}"#) }
+        let nobody = try await Catalog(send: none.send).artists("Nobody")
+        XCTAssertTrue(nobody.isEmpty)
+        let web = FakeWeb { _ in (200, refusal) }
+        do {
+            _ = try await Catalog(send: web.send).artists("Band")
+            XCTFail("The search should fail")
+        } catch let error as AppError {
+            XCTAssertTrue(error.localizedDescription.contains("limiting searches"), error.localizedDescription)
+        }
+    }
+
     func testStatsKnowGenresAndStreaks() {
         let now = Date(), day = 86_400.0
         let songs = ["a": song("a", "One", genre: "House"), "b": song("b", "Two", genre: "house")]

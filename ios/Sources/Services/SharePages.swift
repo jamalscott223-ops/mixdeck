@@ -354,7 +354,7 @@ struct Catalog {
     func artists(_ words: String) async throws -> [FoundList] {
         struct Reply: Decodable { struct Artist: Decodable { let id: Int; let name: String; let picture_medium: String?; let nb_fan: Int? }; let data: [Artist] }
         let data = try await load("https://api.deezer.com/search/artist", ["q": words, "limit": "15"], "Deezer")
-        guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return [] }
+        guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else { throw AppError.message("Artists couldn’t be read. Try again.") }
         return reply.data.filter { ($0.nb_fan ?? 0) > 100 }.map { a in
             FoundList(title: a.name, detail: "Artist", artwork: a.picture_medium.flatMap { URL(string: $0) }, link: "https://www.deezer.com/artist/\(a.id)")
         }
@@ -399,8 +399,9 @@ struct Catalog {
 
     private func load(_ address: String, _ query: [String: String], _ service: String) async throws -> Data {
         let (data, http) = try await Net.patient(Net.page(Net.url(address, query)), with: send)
-        if http.statusCode == 200 { return data }
-        throw AppError.message(http.statusCode == 429 || http.statusCode == 403 ? "\(service) is limiting searches. Try again in a few minutes." : "\(service): Error \(http.statusCode)")
+        let isLimited = http.statusCode == 429 || http.statusCode == 403 || Net.isOverQuota(data)
+        if http.statusCode == 200, !isLimited { return data }
+        throw AppError.message(isLimited ? "\(service) is limiting searches. Try again in a few minutes." : "\(service): Error \(http.statusCode)")
     }
 
     static func detail(_ parts: String?...) -> String { parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ") }
