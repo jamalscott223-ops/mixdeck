@@ -35,14 +35,15 @@ enum SoundScript {
       });
       var room = context.createGain(), fader = context.createGain(), meter = context.createAnalyser();
       // For mixing: takes the bass out, closes in from above or below, and leaves an echo behind.
-      var bass = context.createBiquadFilter(), low = context.createBiquadFilter(), high = context.createBiquadFilter();
+      var bass = context.createBiquadFilter(), mid = context.createBiquadFilter(), low = context.createBiquadFilter(), high = context.createBiquadFilter();
       bass.type = 'lowshelf'; bass.frequency.value = 180;
+      mid.type = 'peaking'; mid.frequency.value = 1200; mid.Q.value = 0.5;
       low.type = 'lowpass'; low.frequency.value = 22000;
       high.type = 'highpass'; high.frequency.value = 10;
       var send = context.createGain(), echo = context.createDelay(2), again = context.createGain();
       send.gain.value = 0; again.gain.value = 0.55;
       for (var i = 1; i < 10; i++) bands[i - 1].connect(bands[i]);
-      bands[9].connect(room); room.connect(bass);  bass.connect(low); low.connect(high); high.connect(fader); fader.connect(context.destination);
+      bands[9].connect(room); room.connect(bass); bass.connect(mid); mid.connect(low); low.connect(high); high.connect(fader); fader.connect(context.destination);
       fader.connect(send); send.connect(echo); echo.connect(again); again.connect(echo); echo.connect(context.destination);
       var wired = new WeakSet(), samples = new Float32Array(meter.fftSize), silent = 0, told = '', hushed = 0, recent = 0;
 
@@ -58,8 +59,8 @@ enum SoundScript {
         report('on');
       }
       // The ear: how strongly something starts at each moment, for the last 16 seconds. That is enough to find the beat.
-      var hop = 512, keep = Math.round(16 * context.sampleRate / hop), starts = new Float32Array(keep), heard = null;
-      var count = 0, offsets = [], firstSound = null, loud = 0, steer = null, lastPlace = -1;
+      var hop = 512, keep = Math.round(16 * context.sampleRate / hop), starts = new Float32Array(keep), lows = new Float32Array(keep), mids = new Float32Array(keep), heard = null;
+      var count = 0, offsets = [], firstSound = null, loud = 0, steer = null, lastPlace = -1, pace = 1;
       var ear = context.createScriptProcessor(1024, 2, 1), hush = context.createGain();
       // It listens to four ranges. Drums and claps in the middle carry the beat, because a long 808 hides it below.
       var ranges = [[20, 120, 0.3], [120, 500, 0.3], [500, 3000, 1], [3000, 12000, 0.5]].map(function(one) {
@@ -84,21 +85,25 @@ enum SoundScript {
       // The last seconds heard, for looping the end of a song while the next one comes in. Only ever in memory.
       var reel = Math.round(12 * context.sampleRate), left = new Float32Array(reel), right = new Float32Array(reel), rolled = 0, rolledAt = 0;
       room.connect(ear); hush.gain.value = 0; ear.connect(hush); hush.connect(context.destination);
-      function forget() { count = rolled = 0; loud = 0; offsets = []; firstSound = null; starts.fill(0); ranges.forEach(function(one) { one.last = one.slow = null; }); }
+      function forget() { rolled = 0; unlearn(); }
+      function unlearn() { count = 0; loud = 0; offsets = []; firstSound = null; starts.fill(0); ranges.forEach(function(one) { one.last = one.slow = null; }); }
       ear.onaudioprocess = function(e) {
         if (!heard || heard.paused || heard.seeking || heard.readyState < 3) return;
         var data = e.inputBuffer.getChannelData(0), other = e.inputBuffer.getChannelData(1), place = heard.currentTime;
         if (Math.abs(place - lastPlace) > 1) forget();   // another song, or another part of it
         lastPlace = place;
+        // At another speed the beats lie differently, so it counts anew.
+        if (Math.abs(heard.playbackRate - pace) > 0.002) { pace = heard.playbackRate; unlearn(); }
         for (var k = 0; k < data.length; k++) { var spot = (rolled + k) % reel; left[spot] = data[k]; right[spot] = other[k]; }
         rolled += data.length; rolledAt = clock();
         for (var start = 0; start < data.length; start += hop) {
           var all = 0, rise = 0;
           for (var i = start; i < start + hop; i++) all += data[i] * data[i];
           loud += all / hop; all = Math.log(1e-7 + all / hop);
-          ranges.forEach(function(one) {
-            var now = strength(one, data, start);
-            if (one.last !== null) rise += one.weight * Math.min(4, Math.max(0, now - Math.max(one.last, one.slow)));
+          ranges.forEach(function(one, n) {
+            var now = strength(one, data, start), up = one.last === null ? 0 : Math.min(4, Math.max(0, now - Math.max(one.last, one.slow)));
+            rise += one.weight * up;
+            if (n === 0) lows[count % keep] = up; else if (n === 2) mids[count % keep] = up;
             one.slow = one.slow === null ? now : one.slow + (now - one.slow) * 0.25;
             one.last = now;
           });
@@ -113,7 +118,7 @@ enum SoundScript {
       };
       function clock() { return performance.timeOrigin + performance.now(); }
       function middle(list) { var sorted = list.slice().sort(function(a, b) { return a - b; }); return sorted[sorted.length >> 1]; }
-      // Beats per minute, a place in the song where a beat falls, and how sure that is.
+      // Beats per minute, a place in the song where a bar begins, and how sure that is.
       function beat() {
         var n = Math.min(count, keep), second = context.sampleRate / hop;
         if (n < 5 * second) return null;
@@ -156,6 +161,18 @@ enum SoundScript {
         }
         tries.forEach(function(b) { for (var f = b * 0.985; f < b * 1.015; f += b * 0.001) look(f); });
         for (var near = found.bpm, f = near * 0.999; f < near * 1.001; f += near * 0.0002) look(f);
+        // The first beat of a bar has the most bass, and the snare two beats later.
+        var long = 60 / found.bpm * second, deep = [0, 0, 0, 0], snare = [0, 0, 0, 0], best = 0, most = -9;
+        found.at = (found.at % long + long) % long;
+        for (var k = 0; found.at + k * long < n - 4; k++) {
+          var spot = Math.round(found.at + k * long), l = 0, m = 0;
+          for (i = Math.max(0, spot - 4); i <= spot + 4 && i < n; i++) { l = Math.max(l, lows[(count - n + i) % keep]); m = Math.max(m, mids[(count - n + i) % keep]); }
+          deep[k % 4] += l; snare[k % 4] += m;
+        }
+        function share(list) { var all = list.reduce(function(a, b) { return a + b; }, 0) || 1; return list.map(function(v) { return v / all; }); }
+        deep = share(deep); snare = share(snare);
+        for (i = 0; i < 4; i++) { var likely = deep[i] + 0.5 * snare[(i + 2) % 4] - 0.5 * snare[i]; if (likely > most) { most = likely; best = i; } }
+        found.at += best * long;
         var speed = heard.playbackRate;
         return {bpm: found.bpm / speed, at: middle(offsets) + (count - n + found.at) / second * speed, sure: found.sure, first: firstSound, quiet: loud / count < 0.0004};
       }
@@ -196,27 +213,27 @@ enum SoundScript {
         steer = function(seconds) { left -= seconds; if (left <= 0) { steer = null; heard.playbackRate = rate; } };
       }
       // Back to the normal speed, too slowly to notice.
-      function settle(rate) {
+      function settle(rate, over) {
         var from = heard.playbackRate, passed = 0, next = 0;
         steer = function(seconds) {
           passed += seconds;
           if (passed < next) return;
-          next = passed + 0.5;
-          var done = Math.min(1, passed / 10);
+          next = passed + 0.25;
+          var done = Math.min(1, passed / over);
           heard.playbackRate = from + (rate - from) * done;
           if (done === 1) steer = null;
         };
       }
       // The song of this player, and the looped end of the song before it. Each goes through the same kind of channel.
-      var own = {bass: bass, low: low, high: high, fader: fader, send: send}, loop = null, looping = null;
+      var own = {bass: bass, mid: mid, low: low, high: high, fader: fader, send: send}, loop = null, looping = null;
       function channel() {
-        var c = {bass: context.createBiquadFilter(), low: context.createBiquadFilter(), high: context.createBiquadFilter(), fader: context.createGain(), send: context.createGain()};
-        c.bass.type = 'lowshelf'; c.bass.frequency.value = 180; c.low.type = 'lowpass'; c.high.type = 'highpass';
+        var c = {bass: context.createBiquadFilter(), mid: context.createBiquadFilter(), low: context.createBiquadFilter(), high: context.createBiquadFilter(), fader: context.createGain(), send: context.createGain()};
+        c.bass.type = 'lowshelf'; c.bass.frequency.value = 180; c.mid.type = 'peaking'; c.mid.frequency.value = 1200; c.mid.Q.value = 0.5; c.low.type = 'lowpass'; c.high.type = 'highpass';
         c.send.gain.value = 0; c.fader.gain.value = 0;
-        c.bass.connect(c.low); c.low.connect(c.high); c.high.connect(c.fader); c.fader.connect(context.destination); c.fader.connect(c.send); c.send.connect(echo);
+        c.bass.connect(c.mid); c.mid.connect(c.low); c.low.connect(c.high); c.high.connect(c.fader); c.fader.connect(context.destination); c.fader.connect(c.send); c.send.connect(echo);
         return c;
       }
-      function knobs(c) { return [[c.bass.gain, 0], [c.low.frequency, 22000], [c.high.frequency, 10], [c.send.gain, 0]]; }
+      function knobs(c) { return [[c.bass.gain, 0], [c.mid.gain, 0], [c.low.frequency, 22000], [c.high.frequency, 10], [c.send.gain, 0]]; }
       function clear() {
         knobs(own).forEach(function(k) { k[0].cancelScheduledValues(context.currentTime); k[0].setTargetAtTime(k[1], context.currentTime, 0.05); });
         if (!looping) return;
@@ -227,11 +244,11 @@ enum SoundScript {
       // Cuts a loop out of the end of a song and plays it on where that song is at this moment. A roll gets shorter and shorter,
       // and the next song drops in where it ends. Says how long the transition takes.
       function play(d) {
-        var size = d.left.length, beat = d.beat || 0.5, into = d.beat ? (((d.place - d.at) / d.speed) % beat + beat) % beat : 0, bar = d.style === 'roll' ? 4 : 8;
+        var size = d.left.length, beat = d.beat || 0.5, into = d.beat ? (((d.place - d.at) / d.speed) % beat + beat) % beat : 0, bar = d.style === 'roll' ? 4 : 16;
         while (bar > 0.5 && (into + bar * beat) * d.rate > size) bar /= 2;
         var passed = Math.max(0, (clock() - d.clock) / 1000) + 0.03, parts = [], all = 0, i;
         if (d.style === 'roll') parts = (d.seconds >= 7 ? [4, 4, 2, 2, 1, 1, 1, 1] : [4, 2, 1, 0.5, 0.5]).map(function(p) { return Math.min(p, bar); });
-        else for (i = 0; i * bar * beat < into + passed + d.seconds + 0.5; i++) parts.push(bar);
+        else for (i = 0; i * bar * beat < into + passed + (d.wait || 0) + d.seconds + 0.5; i++) parts.push(bar);
         var from = Math.max(0, Math.round(size - (into + bar * beat) * d.rate)), edge = Math.round(0.004 * d.rate);
         parts.forEach(function(p) { all += Math.round(p * beat * d.rate); });
         var tape = context.createBuffer(2, all, d.rate), at = 0;
@@ -249,20 +266,20 @@ enum SoundScript {
         looping = context.createBufferSource();
         looping.buffer = tape;
         looping.connect(loop.bass);
-        mix({side: 'out', style: d.style, seconds: seconds, beat: beat, top: d.top}, loop);
-        if (!d.only) mix({side: 'in', style: d.style, seconds: seconds, beat: beat}, own);
+        mix({side: 'out', style: d.style, seconds: seconds, beat: beat, top: d.top, wait: d.wait}, loop);
+        if (!d.only) mix({side: 'in', style: d.style, seconds: seconds, beat: beat, wait: d.wait}, own);
         looping.start(context.currentTime + 0.03, Math.min(skip, all / d.rate));
         // The next song comes in on one of its own beats.
         if (d.to && heard && !d.only) {
           var length = 60 / d.to.bpm, off = (heard.currentTime + seconds * (d.style === 'roll' ? 1 : 0.5) * heard.playbackRate - d.to.at) / length;
           align((Math.round(off) - off) * length, heard.playbackRate);
         }
-        return seconds;
+        return seconds + (d.wait || 0);
       }
       // One side of a transition. Places run from 0 to 1 over its length, and levels are equal power.
       function mix(m, c) {
-        var now = context.currentTime + 0.02, out = m.side === 'out', s = m.seconds, top = m.top || 1;
-        var bass = c.bass, low = c.low, high = c.high, send = c.send;
+        var now = context.currentTime + 0.02 + (m.wait || 0), out = m.side === 'out', s = m.seconds, top = m.top || 1;
+        var bass = c.bass, mid = c.mid, low = c.low, high = c.high, send = c.send;
         knobs(c).forEach(function(k) { k[0].cancelScheduledValues(now); k[0].setValueAtTime(k[1], now); });
         function level(from, to) {
           var g = c.fader.gain;
@@ -276,7 +293,18 @@ enum SoundScript {
           param.setValueAtTime(from, now + start * s);
           if (from > 0 && to > 0) param.exponentialRampToValueAtTime(to, now + end * s); else param.linearRampToValueAtTime(to, now + end * s);
         }
-        if (m.style === 'bass') {
+        if (m.style === 'blend') {
+          // As a DJ does it: the next song comes in under the first without bass or voices, halfway they swap, and the first one thins out.
+          if (out) {
+            level(0.62, 1);
+            turn(bass.gain, 0, -30, 0.49, 0.51); turn(mid.gain, 0, -12, 0.42, 0.6); turn(high.frequency, 10, 600, 0.6, 1);
+            echo.delayTime.value = m.beat ? m.beat * 0.75 : 0.375;
+            turn(send.gain, 0, 0.35, 0.8, 1);
+          } else {
+            level(0, 0.3);
+            turn(bass.gain, -30, 0, 0.49, 0.51); turn(mid.gain, -10, 0, 0.42, 0.6);
+          }
+        } else if (m.style === 'bass') {
           level(out ? 0.5 : 0, out ? 1 : 0.5);
           if (out) turn(bass.gain, 0, -30, 0.46, 0.54); else turn(bass.gain, -30, 0, 0.46, 0.54);
         } else if (m.style === 'filter') {
@@ -325,7 +353,7 @@ enum SoundScript {
         if (order.forget) forget();
         if (order.rate && heard) heard.playbackRate = order.rate;
         if (order.align && heard) align(order.align.by, order.align.rate);
-        if (order.settle && heard) settle(order.settle);
+        if (order.settle && heard) settle(order.settle.rate, order.settle.over);
         if (order.mix) mix(order.mix, own);
         if (order.clear) clear();
         if (order.fade) {

@@ -93,8 +93,9 @@ struct MixPanel: View {
             // Plain buttons, because a pop-up menu in this panel froze the app while it opened.
             VStack(alignment: .leading, spacing: Space.s) {
                 Text("Style").accessibilityAddTraits(.isHeader)
-                styles([.auto, .roll, .bass])
-                styles([.filter, .echo, .cut, .smooth])
+                styles([.auto, .blend, .bass])
+                styles([.roll, .filter, .echo])
+                styles([.cut, .smooth])
                 Text(mix.style.about).font(.footnote).foregroundStyle(.secondary)
             }
             row("Length", "\(Int(mix.seconds)) seconds") {

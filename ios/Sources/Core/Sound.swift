@@ -86,11 +86,12 @@ struct SoundSettings: Codable, Equatable {
 /// How one song goes into another. Auto DJ makes its own, and the user can save one for any two songs.
 struct SongMix: Codable, Equatable {
     enum Style: String, Codable, CaseIterable, Identifiable {
-        case auto, roll, smooth, bass, filter, echo, cut
+        case auto, blend, roll, smooth, bass, filter, echo, cut
         var id: Self { self }
         var label: String {
             switch self {
             case .auto: "Automatic"
+            case .blend: "DJ Blend"
             case .roll: "Loop Drop"
             case .smooth: "Smooth Fade"
             case .bass: "Bass Swap"
@@ -102,6 +103,7 @@ struct SongMix: Codable, Equatable {
         var about: String {
             switch self {
             case .auto: "Mixdeck picks what fits the two songs."
+            case .blend: "Both songs play together at one tempo, and halfway the bass and the voices swap over."
             case .roll: "The end of the song loops faster and faster, then the next one drops in."
             case .smooth: "One song fades out while the other fades in."
             case .bass: "Both play together, and halfway the bass jumps from one to the other."
@@ -112,7 +114,7 @@ struct SongMix: Codable, Equatable {
         }
     }
     var style = Style.auto
-    var seconds = 10.0
+    var seconds = 16.0
     /// Where in the first song the transition begins. Nil is near its end.
     var leaveAt: Double?
     /// Where the next song begins. Nil is its start.
@@ -120,7 +122,7 @@ struct SongMix: Codable, Equatable {
     /// Speeds the next song up or down a little so the beats fall together, when they are close enough.
     var matchesBeat = true
 
-    static let lengths = 2.0...20.0
+    static let lengths = 2.0...30.0
     enum CodingKeys: String, CodingKey { case style, seconds, leaveAt, startAt, matchesBeat }
 
     static func key(_ from: String, _ to: String) -> String { from + "|" + to }
@@ -139,7 +141,7 @@ extension SongMix {
     init(from decoder: Decoder) throws {
         let r = try SafeReader(decoder, CodingKeys.self)
         style = r.value(.style, or: .auto)
-        seconds = min(Self.lengths.upperBound, max(Self.lengths.lowerBound, r.value(.seconds, or: 10)))
+        seconds = min(Self.lengths.upperBound, max(Self.lengths.lowerBound, r.value(.seconds, or: 16)))
         leaveAt = r.maybe(.leaveAt)
         startAt = r.maybe(.startAt)
         matchesBeat = r.value(.matchesBeat, or: true)

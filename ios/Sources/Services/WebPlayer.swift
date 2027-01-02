@@ -544,8 +544,22 @@ final class WebPlayer: NSObject {
     var known = {};
     try { known = JSON.parse(localStorage.getItem('beats') || '{}'); } catch (e) {}
     function learn(id, beat) {
-      if (!id || !beat || beat.sure < 0.19 || (known[id] && known[id].sure >= beat.sure)) return;
-      known[id] = {bpm: beat.bpm, at: beat.at, sure: beat.sure, first: beat.first};
+      if (!id || !beat || beat.sure < 0.19) return;
+      var k = known[id], fresh = {bpm: beat.bpm, at: beat.at, sure: beat.sure, first: beat.first, from: beat.at, off: 0.003, bars: [beat.sure, 0, 0, 0]};
+      if (k && k.bars && Math.abs(beat.bpm / k.bpm - 1) < 0.015) {
+        // The same beat, heard further on. The distance gives the speed far more exactly than one stretch can.
+        var away = beat.at - k.from, beats = away * k.bpm / 60, n = Math.round(beats);
+        if (Math.abs(beats) * k.off < 0.3) {
+          if (n && 0.08 / Math.abs(n) < k.off) { k.bpm = n * 60 / away; k.off = 0.08 / Math.abs(n); }
+          // Which beat begins the bar is decided by vote.
+          var step = ((Math.round((beat.at - k.at) * k.bpm / 60) % 4) + 4) % 4, best = 0;
+          k.bars[step] += beat.sure;
+          for (var i = 1; i < 4; i++) if (k.bars[i] > k.bars[best]) best = i;
+          k.at = beat.at + (best - step) * 60 / k.bpm;
+          k.bars = k.bars.slice(best).concat(k.bars.slice(0, best));
+          k.sure = Math.max(k.sure, beat.sure);
+        } else if (beat.sure >= k.sure) known[id] = fresh;
+      } else if (!k || beat.sure >= k.sure) known[id] = fresh;
       var all = Object.keys(known);
       if (all.length > 600) delete known[all[0]];
       try { localStorage.setItem('beats', JSON.stringify(known)); } catch (e) {}
@@ -560,7 +574,7 @@ final class WebPlayer: NSObject {
     function prepare(id, at, free) {
       if (players.length < 2 || isCloud(id) || going || (warmup && warmup.key === id + '@' + at)) return;
       var i = slotFor(id);
-      warmup = {i: i, key: id + '@' + at, at: at, heard: 0, beat: null, start: at, tries: free ? 2 : 0};
+      warmup = {i: i, key: id + '@' + at, at: at, heard: 0, beat: null, start: at, tries: free ? 2 : 0, looks: 2};
       tell(i, {fade: [0, 0, 0], clear: 1, forget: 1});
       players[i].mute();
       if (known[id]) {
@@ -578,10 +592,14 @@ final class WebPlayer: NSObject {
         if (warmup !== w) return;
         var h = await ask(w.i);
         if (warmup !== w) return;
-        w.beat = h && h.beat;
-        learn(w.key.split('@')[0], w.beat);
+        var id = w.key.split('@')[0];
+        learn(id, h && h.beat);
+        if (!w.beat || (h && h.beat && h.beat.sure > w.beat.sure)) { var first = w.beat && w.beat.first; w.beat = h && h.beat; if (w.beat && first) w.beat.first = first; }
         // Music videos can open with a long quiet scene. Looks further on for the music.
         if (w.tries && w.beat && w.beat.quiet) { w.tries--; w.at += 15; q.seekTo(w.at, true); tell(w.i, {forget: 1}); return setTimeout(check, 11000); }
+        // An opening without drums says little. The beat further on counts back to the start.
+        if (!(w.beat && w.beat.sure > 0.25) && w.looks) { w.looks--; q.seekTo(w.at + 25 * (2 - w.looks), true); tell(w.i, {forget: 1}); return setTimeout(check, 11000); }
+        if (known[id]) w.beat = {bpm: known[id].bpm, at: known[id].at, sure: known[id].sure, first: w.beat ? w.beat.first : null};
         w.start = startOf(w);
         w.done = true;
         q.mute(); q.pauseVideo(); q.seekTo(w.start, true);
@@ -592,7 +610,7 @@ final class WebPlayer: NSObject {
       var b = w.beat, start = w.at;
       if (!b) return start;
       if (b.first !== null && b.first > start + 0.4 && b.first < start + 8) start = b.first - 0.05;
-      if (b.sure > 0.19) { var beat = 60 / b.bpm; start = b.at + Math.ceil((start - b.at) / beat - 0.05) * beat; }
+      if (b.sure > 0.19) { var beat = 60 / b.bpm; start = b.at + Math.ceil((start - b.at) / beat / 4 - 0.05) * beat * 4; }
       return Math.max(0, start);
     }
     function stopWarmup() { if (!warmup) return; var q = players[warmup.i]; warmup = null; if (q) { q.mute(); q.stopVideo(); } }
@@ -638,25 +656,39 @@ final class WebPlayer: NSObject {
       // The new song still runs without sound here, because an iPhone may stop the old one as soon as another is heard.
       var pair = await Promise.all([ask(g.was), ask(active)]);
       if (going !== g || g.solo) return;
-      var a = pair[0], b = pair[1], found = (a && a.beat) || known[g.from], mine = g.beat || known[current()] || (b && b.beat), rate = userRate, matched = false, length = 0;
+      if (pair[0]) learn(g.from, pair[0].beat);
+      var a = pair[0], b = pair[1], found = known[g.from] || (a && a.beat), mine = known[current()] || g.beat || (b && b.beat), rate = userRate, matched = false, length = 0;
       if (found && !(found.sure > 0.19)) found = null;
       if (plan.match && a && found && mine && mine.sure > 0.19) {
         // Half and double speed count as the same beat.
-        var speed = found.bpm * a.rate, ratio = speed / mine.bpm / userRate;
+        var ratio = found.bpm * a.rate / mine.bpm / userRate, pace = a.rate, slow = plan.seconds >= 8 && !plain;
         while (ratio > 1.42) ratio /= 2;
         while (ratio < 0.7) ratio *= 2;
-        if (Math.abs(ratio - 1) <= 0.12) { rate = ratio * userRate; matched = true; length = 60 / Math.max(speed, mine.bpm * rate); }
+        // Close tempos: only the next song bends. Further apart they meet in the middle, and the first one gets there gradually.
+        if (Math.abs(ratio - 1) <= (slow ? 0.06 : 0.14)) matched = true;
+        else if (slow && Math.abs(Math.log(ratio)) <= Math.log(1.3)) { matched = true; pace = a.rate / Math.sqrt(ratio); ratio = Math.sqrt(ratio); }
+        if (matched) {
+          rate = ratio * userRate;
+          length = 60 / Math.max(found.bpm * pace, mine.bpm * rate);
+          tell(active, {rate: rate});
+          if (pace !== a.rate) {
+            g.bent = true;
+            tell(g.was, {settle: {rate: pace, over: 4}});
+            await new Promise(function(r) { setTimeout(r, 4600); });
+            if (going !== g || g.solo) return;
+          }
+        }
       }
       if (matched) {
-        tell(active, {rate: rate});
         for (var turn = 0; turn < 2; turn++) {
           pair = await Promise.all([ask(g.was), ask(active)]);
           if (going !== g || g.solo) return;
           a = pair[0] || a; b = pair[1];
           if (!b) break;
-          var then = b.clock, old = a.place + (then - a.clock) / 1000 * a.rate;
-          var by = ((old - found.at) / a.rate - (b.place - mine.at) / rate) / length;
-          by = (by - Math.round(by)) * length;
+          // Bars fall on bars: first by up to two beats, then the last bit.
+          var then = b.clock, old = a.place + (then - a.clock) / 1000 * a.rate, step = turn === 0 ? 4 * length : length;
+          var by = ((old - found.at) / a.rate - (b.place - mine.at) / rate) / step;
+          by = (by - Math.round(by)) * step;
           g.off = by;
           tell(active, {align: {by: by, rate: rate}});
           if (turn === 0) await new Promise(function(r) { setTimeout(r, Math.abs(by) / 0.5 * 1000 + 350); });
@@ -666,22 +698,32 @@ final class WebPlayer: NSObject {
       g.matched = matched;
       g.found = found; g.to = !matched && mine && mine.sure > 0.19 ? {bpm: mine.bpm, at: mine.at} : null; g.speed = a ? a.rate : 1;
       var ends = g.old.getDuration() - g.old.getCurrentTime(), left = ends > 0 ? ends / g.speed - 0.2 : 0;
-      var style = plan.style !== 'auto' ? plan.style : plain ? 'smooth' : matched ? 'bass' : found ? 'roll' : 'echo';
+      var style = plan.style !== 'auto' ? plan.style : plain ? 'smooth' : matched ? 'blend' : 'filter';
       g.style = style;
-      // Both songs really play together when their beats fit and there is enough left of the first. Otherwise its end is looped.
-      if (!plain && (alone || style === 'roll' || !matched || left < plan.seconds) && await deck(style, plan.seconds, 1, false)) return;
+      var seconds = plan.seconds, wait = 0;
+      if (matched) {
+        // Whole bars, beginning with a bar.
+        var bar = 4 * length, now = a.place + (performance.timeOrigin + performance.now() - a.clock) / 1000 * g.speed, into = ((now - found.at) / g.speed % bar + bar) % bar;
+        if (plan.seconds >= 8 && style !== 'roll') wait = bar - into;
+        if (left > 6 + wait) seconds = Math.min(seconds, left - wait);
+        seconds = Math.max(1, Math.round(seconds / bar - 0.2)) * bar;
+      } else if (plan.style === 'auto') seconds = Math.min(seconds, 8);
+      g.wait = wait;
+      // Both songs really play together when there is enough left of the first. Otherwise, or where beats would clash, its end is looped.
+      if (!plain && (alone || style === 'roll' || (found && !matched) || left < Math.min(6, seconds)) && await deck(style, seconds, 1, false)) return;
       if (going !== g || g.solo) return;
       if (alone) { p.unMute(); return solo(0.8); }
       if (style === 'roll') style = 'filter';
-      var seconds = g.seconds = Math.max(0.5, left > 0 ? Math.min(plan.seconds, left) : plan.seconds);
-      g.mixing = Date.now();
+      if (left < wait + 2) wait = 0;
+      seconds = g.seconds = Math.max(0.5, left > 0 ? Math.min(seconds, left - wait) : seconds);
+      g.mixing = Date.now() + wait * 1000;
       p.unMute();
-      tell(g.was, {mix: {side: 'out', style: style, seconds: seconds, beat: length}});
-      tell(active, {mix: {side: 'in', style: style, seconds: seconds, beat: length}});
+      tell(g.was, {mix: {side: 'out', style: style, seconds: seconds, beat: length, wait: wait}});
+      tell(active, {mix: {side: 'in', style: style, seconds: seconds, beat: length, wait: wait}});
       mixed(g, style, false);
-      check(g, seconds);
+      check(g, seconds + wait);
       // An echo rings on for a moment.
-      g.timer = setTimeout(cut, seconds * 1000 + (style === 'echo' ? 2500 : 300));
+      g.timer = setTimeout(cut, (wait + seconds) * 1000 + (style === 'echo' || style === 'blend' ? 2200 : 300));
     }
     function mixed(g, style, looped) {
       var to = g.beat || known[current()];
@@ -703,7 +745,7 @@ final class WebPlayer: NSObject {
       if (going !== g) return true;
       if (!t || t.left.length < t.rate * 1.2) { g.decked = false; return false; }
       var beat = g.found ? 60 / (g.found.bpm * t.speed) : 0;
-      var d = {left: t.left, right: t.right, rate: t.rate, clock: t.clock, place: t.place, speed: t.speed, beat: beat, at: g.found ? g.found.at : 0, style: style, seconds: seconds, top: top, only: only, to: g.to};
+      var d = {left: t.left, right: t.right, rate: t.rate, clock: t.clock, place: t.place, speed: t.speed, beat: beat, at: g.found ? g.found.at : 0, style: style, seconds: seconds, top: top, only: only, to: g.to, wait: only ? Math.max(0, (g.mixing - Date.now()) / 1000) : g.wait};
       var playing = request(active, function(id) { d.ask = id; return {deck: d}; }, [t.left.buffer, t.right.buffer]);
       var answer = await playing;
       if (going !== g) return true;
@@ -712,12 +754,12 @@ final class WebPlayer: NSObject {
       setTimeout(function() { if (going === g) { g.old.pauseVideo(); p.unMute(); } }, 50);
       if (!only) mixed(g, style, true);
       clearTimeout(g.timer);
-      g.timer = setTimeout(cut, answer.seconds * 1000 + (style === 'echo' || style === 'roll' ? 2200 : 300));
+      g.timer = setTimeout(cut, answer.seconds * 1000 + (style === 'echo' || style === 'roll' || style === 'blend' ? 2200 : 300));
       return true;
     }
     // The iPhone stopped the old song in the middle of a mix. Its loop takes over from there.
     async function rescue() {
-      var g = going, done = Math.min(1, (Date.now() - g.mixing) / 1000 / g.seconds);
+      var g = going, done = Math.max(0, Math.min(1, (Date.now() - g.mixing) / 1000 / g.seconds));
       alone = true;
       say('alone');
       var ok = await deck(g.style === 'roll' ? 'smooth' : done < 0.1 ? g.style : 'smooth', Math.max(1, g.seconds * (1 - done)), Math.cos(done * Math.PI / 2) || 0.01, true);
@@ -734,7 +776,7 @@ final class WebPlayer: NSObject {
       p.unMute();
       say('mixend');
       tell(active, {fade: [null, 1, 0.1], clear: 1});
-      if (done.matched) tell(active, {settle: userRate});
+      if (done.matched) tell(active, {settle: {rate: userRate, over: 12}});
       setTimeout(function() { if (!going && !warmup) tell(done.was, {fade: [1, 1, 0], clear: 1, rate: 1}); }, 400);
     }
 

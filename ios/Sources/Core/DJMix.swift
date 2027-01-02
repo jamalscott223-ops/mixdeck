@@ -25,7 +25,7 @@ struct DJMix: Codable, Identifiable, Hashable {
     /// For songs from the library. Empty means any.
     var genre = ""
     /// Seconds two songs play together.
-    var blend = 8
+    var blend = 16
     /// Mixes while the music is still going. Many music videos end with talking, credits or silence.
     var leavesEarly = true
     /// Seconds skipped at the start of the next song.
@@ -35,12 +35,12 @@ struct DJMix: Codable, Identifiable, Hashable {
 
     /// Marks what Auto DJ added to the queue this way, so songs the user queued are never touched.
     static let mark = UUID(uuidString: "D1D1D1D1-0000-4000-8000-000000000001")!
-    static let blends = [0, 4, 8, 12, 20]
+    static let blends = [0, 4, 12, 16, 20, 30]
     static let intros = [0, 5, 10, 15]
 
     static var starters: [DJMix] {
         [DJMix(name: "Smooth"),
-         DJMix(name: "Party", staysClose: true, energy: 5, blend: 12, intro: 10),
+         DJMix(name: "Party", staysClose: true, energy: 5, blend: 16, intro: 10),
          DJMix(name: "Discover", source: .new, blend: 4)]
     }
 
@@ -79,7 +79,8 @@ extension DJMix {
         staysClose = r.value(.staysClose, or: false)
         energy = min(5, max(0, r.value(.energy, or: 0)))
         genre = r.value(.genre, or: "")
-        blend = min(30, max(0, r.value(.blend, or: 8)))
+        blend = min(30, max(0, r.value(.blend, or: 16)))
+        if blend == 8 { blend = 16 }   // the old standard, too short for a real mix
         leavesEarly = r.value(.leavesEarly, or: true)
         intro = min(30, max(0, r.value(.intro, or: 0)))
     }

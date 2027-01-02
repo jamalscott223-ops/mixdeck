@@ -983,7 +983,7 @@ final class AppModel {
         guard length > 45 else { return say("This song is too short to mix") }
         // Without Auto DJ or a saved mix nothing would happen at the end.
         if plannedMix(from, to) == nil { saveMix(plan, from, to) }
-        let end = length - min(plan.seconds + 1.5 + outro(of: length), length / 3), place = max(0, min(plan.leaveAt ?? end, end) - 20)
+        let end = length - min(lead(plan) + outro(of: length), length / 3), place = max(0, min(plan.leaveAt ?? end, end) - 20)
         if isPlaying {
             player.seek(to: place)
             if !player.isPlaying { togglePlay() }
@@ -1005,11 +1005,14 @@ final class AppModel {
     /// Seconds at the end that Auto DJ leaves out. Many videos end with credits, talking or silence, and a mix there is never heard.
     private func outro(of length: Double) -> Double { djIsOn && mix.leavesEarly ? min(20, length * 0.1) : 0 }
 
+    /// What a mix needs of the song: its own length, and a moment before it to bring both songs to one tempo and wait for a bar.
+    private func lead(_ plan: SongMix) -> Double { plan.seconds + (plan.matchesBeat && plan.seconds >= 8 ? 8 : 1.5) }
+
     /// Where in the song the next mix begins. Nil when there won't be one.
     var mixesAt: Double? {
         guard player.canOverlap, player.duration > 45, queue.repeatMode != .one, sleep != .endOfSong,
               let pair = nextPair, let plan = plannedMix(pair.from.id, pair.to.id) else { return nil }
-        let end = player.duration - min((plan.seconds + 1.5) * player.rate + outro(of: player.duration), player.duration / 3)
+        let end = player.duration - min(lead(plan) * player.rate + outro(of: player.duration), player.duration / 3)
         return plan.leaveAt.map { min($0, end) } ?? end
     }
 
@@ -1023,7 +1026,7 @@ final class AppModel {
         // After a jump it listens for a moment first, unless the song is nearly over. Without the sound there is nothing to mix.
         if overlaps, (0..<5).contains(now - landed), player.duration - now > 4 { return }
         // Lining the beats up takes a moment before the next song is heard.
-        let early = overlaps ? (plan.seconds + 1.5) * player.rate + outro(of: player.duration) : 0.2
+        let early = overlaps ? lead(plan) * player.rate + outro(of: player.duration) : 0.2
         switch Handover.at(now, duration: player.duration, early: early, leaveAt: plan.leaveAt) {
         case .stay: break
         case .go:
