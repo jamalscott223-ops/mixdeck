@@ -108,6 +108,19 @@ final class MusicVideoSwitchTests: XCTestCase {
         XCTAssertFalse(app.showsVideo)
     }
 
+    func testImageGoesBackToTheSongItself() async {
+        let app = makeApp(results: #"<script>var ytInitialData = {"a":[{"videoRenderer":{"videoId":"abcdefghijk","title":{"runs":[{"text":"The Weeknd - Blinding Lights (Official Video)"}]},"ownerText":{"runs":[{"text":"The Weeknd"}]},"lengthText":{"simpleText":"4:23"}}}]};</script>"#)
+        app.play(["a"])
+        app.toggleVideo()
+        await searched(app)
+        XCTAssertEqual(app.player.videoID, "abcdefghijk")
+        app.toggleVideo()
+        XCTAssertFalse(app.showsVideo)
+        XCTAssertEqual(app.player.videoID, "soundcloud-7")
+        XCTAssertEqual(app.library.song("a")?.videoID, "soundcloud-7")
+        XCTAssertEqual(app.library.song("a")?.duration, 200)
+    }
+
     func testSaysWhenThereIsNone() async {
         let app = makeApp(results: #"<script>var ytInitialData = {"a":[]};</script>"#)
         app.play(["a"])
