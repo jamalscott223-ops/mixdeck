@@ -431,8 +431,7 @@ private struct Transport: View {
     var body: some View {
         let mode = app.queue.repeatMode
         HStack(spacing: 0) {
-            IconButton(title: "Shuffle what’s next", symbol: "shuffle") { app.shuffleQueue() }
-                .font(.title3).foregroundStyle(.secondary).disabled(app.queue.upNext.count < 2)
+            ShuffleButton().font(.title3)
             Spacer(minLength: 0)
             IconButton(title: "Previous song", symbol: "backward.fill") { skips += 1; app.back() }
             Spacer(minLength: 0)
@@ -674,7 +673,7 @@ struct QueuePage: View {
         HStack(spacing: Space.xs) {
             Text(count == 0 ? "Queue" : "\(countOfSongs(count)) next").font(.headline).lineLimit(1).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
-            IconButton(title: "Shuffle what’s next", symbol: "shuffle") { app.shuffleQueue() }.disabled(count < 2)
+            ShuffleButton()
             Menu {
                 Button("Save as Playlist", systemImage: "music.note.list") { saveAsPlaylist() }
                 Button("Clear Up Next", systemImage: "trash", role: .destructive) { clear() }.disabled(count == 0)

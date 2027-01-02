@@ -111,9 +111,10 @@ final class MixdeckUITests: XCTestCase {
         launch()
         shot("01 Home")
         app.swipeUp(); app.swipeUp()
-        shot("01b Home charts")
+        shot("01b Home lower down")
         tab("Search"); shot("02 Search")
         tab("Library"); shot("03 Library")
+        tab("Playlists"); shot("03b Playlists")
 
         let playlist = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Late Drive'")).firstMatch
         for _ in 0..<3 where !(playlist.exists && playlist.isHittable) { app.swipeUp() }
@@ -149,6 +150,13 @@ final class MixdeckUITests: XCTestCase {
         shot(youTubeRefused ? "07 Mini-player when YouTube refuses" : "07 Mini-player")
         openNowPlaying("Invincible")
         shot("08 Now Playing")
+        let shuffle = app.buttons["Shuffle"].firstMatch
+        XCTAssertEqual(shuffle.value as? String, "Off")
+        shuffle.tap()
+        XCTAssertEqual(shuffle.value as? String, "On")
+        shot("08a Shuffle on")
+        shuffle.tap()
+        XCTAssertEqual(shuffle.value as? String, "Off")   // the songs are back in order for the queue below
         let mix = app.buttons["mixButton"]
         XCTAssertTrue(mix.exists, "Auto DJ should be on the player")
         mix.tap()

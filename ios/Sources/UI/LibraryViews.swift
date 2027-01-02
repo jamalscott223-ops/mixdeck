@@ -2,7 +2,7 @@ import SwiftUI
 
 func countOfSongs(_ n: Int) -> String { n == 1 ? "1 song" : "\(n.formatted()) songs" }
 
-/// How the playlists on the Library screen are ordered.
+/// How the playlists on the Playlists screen are ordered.
 enum PlaylistSort: String, CaseIterable, Identifiable {
     case recent = "Recently Added", name = "Name", size = "Most Songs"
     var id: Self { self }
@@ -15,7 +15,42 @@ enum PlaylistSort: String, CaseIterable, Identifiable {
     }
 }
 
+/// The user's own music and listening. Playlists have a tab of their own.
 struct LibraryView: View {
+    @Environment(AppModel.self) private var app
+    @Environment(Library.self) private var library
+
+    var body: some View {
+        List {
+            Section("Your Music") {
+                link(.songs, "Songs", "music.note", count: library.data.library.count)
+                link(.liked, "Liked", "heart", count: library.liked.count)
+                link(.artists, "Artists and Genres", "music.mic", count: nil)
+            }
+            Section("Your Listening") {
+                link(.history, "History", "clock", count: nil)
+                link(.stats, "Your Stats", "chart.bar", count: nil)
+            }
+        }
+        .listStyle(.plain)
+        .headerProminence(.increased)
+        .navigationTitle("Library")
+        .toolbar { Button("Settings", systemImage: "gearshape") { app.open(.settings) } }
+    }
+
+    private func link(_ route: AppModel.Route, _ title: String, _ symbol: String, count: Int?) -> some View {
+        NavigationLink(value: route) {
+            HStack {
+                Label { Text(title) } icon: { Image(systemName: symbol).foregroundStyle(.accent) }
+                Spacer()
+                if let count { Text(count, format: .number).foregroundStyle(.secondary).accessibilityLabel(countOfSongs(count)) }
+            }
+            .frame(minHeight: 44)
+        }
+    }
+}
+
+struct PlaylistsView: View {
     @Environment(AppModel.self) private var app
     @Environment(Library.self) private var library
     @AppStorage("playlistSort") private var sort = PlaylistSort.recent
@@ -28,11 +63,11 @@ struct LibraryView: View {
     @State private var discarding: ImportJob?
     @State private var prompt: PlaylistPrompt?
 
-    private var isNew: Bool { library.data.library.isEmpty && library.data.playlists.isEmpty && library.data.imports.isEmpty }
+    private var isNew: Bool { library.data.playlists.isEmpty && library.data.imports.isEmpty }
 
     var body: some View {
         list
-            .navigationTitle("Library")
+            .navigationTitle("Playlists")
             .toolbar { toolbar }
             .modifier(PlaylistPrompts(prompt: $prompt))
             .alert("New Playlist", isPresented: $naming) {
@@ -55,17 +90,18 @@ struct LibraryView: View {
 
     private var list: some View {
         List {
+            if !library.data.imports.isEmpty { imports }
             if isNew {
                 ImportCard()
                     .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                     .listRowSeparator(.hidden)
-                ContentUnavailableView("Your library is empty", systemImage: "square.stack", description: Text("Import a playlist above, or find a song in Search and add it to your library."))
+                Button(action: newPlaylist) { Label("New Playlist", systemImage: "plus") }.buttonStyle(QuietButtonStyle())
                     .listRowSeparator(.hidden)
+            } else {
+                actions.listRowSeparator(.hidden)
             }
-            if !library.data.imports.isEmpty { imports }
-            if !isNew { collections }
-            playlists
-            if !isNew { smart }
+            if !library.data.playlists.isEmpty { playlists }
+            if !library.data.playlists.isEmpty || !library.data.library.isEmpty { smart }
         }
         .listStyle(.plain)
         .headerProminence(.increased)
@@ -128,24 +164,19 @@ struct LibraryView: View {
         }
     }
 
-    private var collections: some View {
-        Section("Your Music") {
-            link(.songs, "Songs", "music.note", count: library.data.library.count)
-            link(.artists, "Artists and Genres", "music.mic", count: nil)
-            link(.liked, "Liked", "heart", count: library.liked.count)
-            link(.history, "History", "clock", count: nil)
-            link(.stats, "Your Stats", "chart.bar", count: nil)
+    private var actions: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.m) { importButton; newButton }
+            VStack(spacing: Space.m) { importButton; newButton }
         }
     }
-    private func link(_ route: AppModel.Route, _ title: String, _ symbol: String, count: Int?) -> some View {
-        NavigationLink(value: route) {
-            HStack {
-                Label { Text(title) } icon: { Image(systemName: symbol).foregroundStyle(.accent) }
-                Spacer()
-                if let count { Text(count, format: .number).foregroundStyle(.secondary).accessibilityLabel(countOfSongs(count)) }
-            }
-            .frame(minHeight: 32)
-        }
+    private var importButton: some View {
+        // Short enough to fit beside the other one.
+        Button { app.openImport() } label: { Label("Import", systemImage: "square.and.arrow.down") }.buttonStyle(BigButtonStyle())
+            .accessibilityLabel("Import Playlist")
+    }
+    private var newButton: some View {
+        Button(action: newPlaylist) { Label("New Playlist", systemImage: "plus") }.buttonStyle(QuietButtonStyle())
     }
 
     private var shownPlaylists: [Playlist] {
@@ -157,7 +188,7 @@ struct LibraryView: View {
 
     private var playlists: some View {
         let shown = shownPlaylists
-        return Section("Playlists") {
+        return Section("Your Playlists") {
             if library.data.playlists.count > 8 || !find.isEmpty {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
@@ -170,10 +201,7 @@ struct LibraryView: View {
                 }
                 .frame(minHeight: 44)
             }
-            if find.isEmpty {
-                if !isNew { Button { app.openImport() } label: { Label("Import Playlist", systemImage: "square.and.arrow.down").frame(minHeight: 32) } }
-                Button(action: newPlaylist) { Label("New Playlist", systemImage: "plus").frame(minHeight: 32) }
-            } else if shown.isEmpty {
+            if shown.isEmpty {
                 Text("No playlist has “\(find)” in its name.").foregroundStyle(.secondary)
             }
             // Pinned playlists stay at the top, also those in a folder. A search looks through everything.

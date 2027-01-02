@@ -91,6 +91,7 @@ struct RootView: View {
             TabView(selection: tabs) {
                 tab(.home, "Home", "house") { HomeView() }
                 tab(.search, "Search", "magnifyingglass") { SearchView() }
+                tab(.playlists, "Playlists", "music.note.list") { PlaylistsView() }
                 tab(.dj, "Auto DJ", "dial.medium") { AutoDJView() }
                 tab(.library, "Library", "square.stack") { LibraryView() }
             }
