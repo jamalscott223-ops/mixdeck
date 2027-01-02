@@ -67,6 +67,8 @@ final class AppModel {
     }
     /// What the user tapped in Now Playing, which counts for that song only.
     private var ownChoice: (item: UUID, shows: Bool)?
+    /// What a song played before the user switched to its music video.
+    @ObservationIgnored private var originals: [String: (video: String?, duration: Double?)] = [:]
     /// The song whose music video is being looked for.
     private(set) var findingVideo: String?
     /// The large cover drifts slowly while its song plays.
@@ -423,7 +425,15 @@ final class AppModel {
         guard let item = queue.current, let song = currentSong, findingVideo == nil else { return }
         // This upload is only a picture, so there is nothing to watch in it.
         if !showsVideo, player.picture == .picture { return findMusicVideo(for: song) }
-        ownChoice = (item: item.id, shows: !showsVideo)
+        let wasShown = showsVideo
+        ownChoice = (item: item.id, shows: !wasShown)
+        // Back to the song as it was, not just to its cover: the music video can have talking and scenes in it.
+        if wasShown, let original = originals.removeValue(forKey: song.id) {
+            let id = original.video ?? song.id
+            let others = (spares[song.id] ?? []).filter { $0 != id }
+            spares[song.id] = others.isEmpty ? nil : others
+            swap(song, to: id, saved: original.video, duration: original.duration, length: original.duration)
+        }
     }
     /// Only ever after a tap, because the music video can sound different.
     private func findMusicVideo(for song: Song) {
@@ -448,15 +458,19 @@ final class AppModel {
     }
     /// Plays another upload of the song that is on, from the same place when both are equally long.
     private func change(_ song: Song, to video: VideoCandidate) {
-        let place = player.status != .ended && MusicVideo.isSameLength(video.duration, player.duration) ? player.position : 0
         let earlier = [song.videoID].compactMap { $0 }
+        if originals[song.id] == nil { originals[song.id] = (video: song.video, duration: song.duration) }
         // If YouTube refuses it, the song goes back to what it played before.
         spares[song.id] = earlier + (spares[song.id] ?? []).filter { $0 != video.id && !earlier.contains($0) }
-        library.edit(song.id) { $0.video = video.id; $0.duration = nil }
+        swap(song, to: video.id, saved: video.id, duration: nil, length: video.duration)
+    }
+    private func swap(_ song: Song, to id: String, saved: String?, duration: Double?, length: Double?) {
+        let place = player.status != .ended && MusicVideo.isSameLength(length, player.duration) ? player.position : 0
+        library.edit(song.id) { $0.video = saved; $0.duration = duration }
         loaded = song.id
         retried = nil
         lastPosition = place
-        player.load(video.id, at: place, autoplay: player.isPlaying)
+        player.load(id, at: place, autoplay: player.isPlaying)
         updateLockScreen()
     }
 
@@ -565,7 +579,11 @@ final class AppModel {
             spares[song.id]?.removeFirst()
             refusedVideos.insert(id)
             ownChoice = nil
-            library.edit(song.id) { $0.video = spare }
+            let original = originals.removeValue(forKey: song.id)
+            library.edit(song.id) {
+                $0.video = spare
+                if let original { $0.duration = original.duration }   // not the music video's
+            }
             return startCurrent()
         }
         // A music video the user switched to on an earlier day. The song's own upload may still play.
@@ -747,6 +765,7 @@ final class AppModel {
     func skipSection() {
         guard let target = nextSectionItem else { return }
         closeListen(skipped: true)
+        clearRefusals()
         let now = queue.current?.djSection
         let passed = queue.upNext.prefix { $0.id != target.id }.filter { $0.djSection != nil && $0.djSection == now }
         queue.remove(Set(passed.map(\.id)))

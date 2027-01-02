@@ -255,7 +255,11 @@ final class WebPlayer: NSObject {
             script("userRate=\(rate)")
             sendBands()
             sendCard()
-            if let id = videoID { load(id, at: position, autoplay: isPlaying) }
+            if let id = videoID {
+                let before = status
+                load(id, at: position, autoplay: isPlaying)
+                if case .failed = before { status = before }   // the user still has to know, and the music resumes by it
+            }
         case "offline":
             pageFailed = true
             watchdog?.cancel()

@@ -798,7 +798,9 @@ private struct LyricsPage: View {
         .task(id: "\(song.id)\(song.title)\(song.artist)\(attempt)") {
             phase = .loading
             do {
-                if let found = try await LyricsService().lyrics(for: song) { phase = .ready(found) } else { phase = .missing }
+                let found = try await LyricsService().lyrics(for: song)
+                if Task.isCancelled { return }   // another song is on by now
+                if let found { phase = .ready(found) } else { phase = .missing }
             } catch {
                 if Task.isCancelled || error is CancellationError { return }
                 phase = .failed(error.localizedDescription)
