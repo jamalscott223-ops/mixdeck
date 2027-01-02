@@ -54,7 +54,8 @@ final class SoundTests: XCTestCase {
     }
 
     func testWhenASongMakesWay() {
-        XCTAssertEqual(Handover.at(100, duration: 200, early: 6), .stay)
+        XCTAssertEqual(Handover.at(5, duration: 200, early: 6), .stay)
+        XCTAssertEqual(Handover.at(20, duration: 200, early: 6), .getReady, "Early, for when the user jumps ahead")
         XCTAssertEqual(Handover.at(160, duration: 200, early: 6), .getReady)
         XCTAssertEqual(Handover.at(194, duration: 200, early: 6), .go)
         XCTAssertEqual(Handover.at(199, duration: 200, early: 0), .stay, "Off means the song plays to its end")
@@ -64,7 +65,7 @@ final class SoundTests: XCTestCase {
     func testLeavingWhereTheUserSaid() {
         XCTAssertEqual(Handover.at(70, duration: 200, early: 10, leaveAt: 90), .getReady)
         XCTAssertEqual(Handover.at(90, duration: 200, early: 10, leaveAt: 90), .go)
-        XCTAssertEqual(Handover.at(120, duration: 200, early: 10, leaveAt: 90), .stay, "After a jump past it the song plays on")
+        XCTAssertEqual(Handover.at(120, duration: 200, early: 10, leaveAt: 90), .getReady, "After a jump past it the song plays on")
         XCTAssertEqual(Handover.at(191, duration: 200, early: 10, leaveAt: 90), .go)
         XCTAssertEqual(Handover.at(191, duration: 200, early: 10, leaveAt: 199), .go, "There has to be room for the overlap")
     }

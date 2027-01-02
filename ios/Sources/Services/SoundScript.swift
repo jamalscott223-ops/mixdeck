@@ -42,7 +42,7 @@ enum SoundScript {
       var send = context.createGain(), echo = context.createDelay(2), again = context.createGain();
       send.gain.value = 0; again.gain.value = 0.55;
       for (var i = 1; i < 10; i++) bands[i - 1].connect(bands[i]);
-      bands[9].connect(room); room.connect(bass); bass.connect(low); low.connect(high); high.connect(fader); fader.connect(context.destination);
+      bands[9].connect(room); room.connect(bass);  bass.connect(low); low.connect(high); high.connect(fader); fader.connect(context.destination);
       fader.connect(send); send.connect(echo); echo.connect(again); again.connect(echo); echo.connect(context.destination);
       var wired = new WeakSet(), samples = new Float32Array(meter.fftSize), silent = 0, told = '', hushed = 0, recent = 0;
 
@@ -53,27 +53,56 @@ enum SoundScript {
         if (context.state !== 'running') return;
         var source = context.createMediaElementSource(video);
         wired.add(video);
-        source.connect(bands[0]); source.connect(meter); source.connect(ear);
+        source.connect(bands[0]); source.connect(meter);
         heard = video;
         report('on');
       }
       // The ear: how strongly something starts at each moment, for the last 16 seconds. That is enough to find the beat.
       var hop = 512, keep = Math.round(16 * context.sampleRate / hop), starts = new Float32Array(keep), heard = null;
-      var count = 0, slow = 0, lastLow = 0, lastAll = 0, offsets = [], firstSound = null, loud = 0, steer = null, lastPlace = -1;
-      var ear = context.createScriptProcessor(1024, 1, 1), hush = context.createGain();
-      hush.gain.value = 0; ear.connect(hush); hush.connect(context.destination);
-      function forget() { count = 0; loud = 0; offsets = []; firstSound = null; starts.fill(0); lastLow = lastAll = 0; }
+      var count = 0, offsets = [], firstSound = null, loud = 0, steer = null, lastPlace = -1;
+      var ear = context.createScriptProcessor(1024, 2, 1), hush = context.createGain();
+      // It listens to four ranges. Drums and claps in the middle carry the beat, because a long 808 hides it below.
+      var ranges = [[20, 120, 0.3], [120, 500, 0.3], [500, 3000, 1], [3000, 12000, 0.5]].map(function(one) {
+        return {cuts: [filter(one[0], true), filter(one[1], false)], weight: one[2], last: null, slow: null};
+      });
+      function filter(hertz, high) {
+        var turn = 2 * Math.PI * hertz / context.sampleRate, c = Math.cos(turn), a = Math.sin(turn) / 1.78, all = 1 + a;
+        var b = high ? (1 + c) / 2 : (1 - c) / 2;
+        return {b0: b / all, b1: (high ? -2 : 2) * b / all, a1: -2 * c / all, a2: (1 - a) / all, x: 0, y: 0};
+      }
+      function strength(one, data, from) {
+        var sum = 0, f = one.cuts[0], g = one.cuts[1];
+        for (var i = from; i < from + hop; i++) {
+          var v = data[i], w = f.b0 * v + f.x;
+          f.x = f.b1 * v - f.a1 * w + f.y; f.y = f.b0 * v - f.a2 * w;
+          v = g.b0 * w + g.x;
+          g.x = g.b1 * w - g.a1 * v + g.y; g.y = g.b0 * w - g.a2 * v;
+          sum += v * v;
+        }
+        return Math.log(1e-7 + sum / hop);
+      }
+      // The last seconds heard, for looping the end of a song while the next one comes in. Only ever in memory.
+      var reel = Math.round(12 * context.sampleRate), left = new Float32Array(reel), right = new Float32Array(reel), rolled = 0, rolledAt = 0;
+      room.connect(ear); hush.gain.value = 0; ear.connect(hush); hush.connect(context.destination);
+      function forget() { count = rolled = 0; loud = 0; offsets = []; firstSound = null; starts.fill(0); ranges.forEach(function(one) { one.last = one.slow = null; }); }
       ear.onaudioprocess = function(e) {
-        if (!heard || heard.paused || heard.seeking) return;
-        var data = e.inputBuffer.getChannelData(0), place = heard.currentTime;
+        if (!heard || heard.paused || heard.seeking || heard.readyState < 3) return;
+        var data = e.inputBuffer.getChannelData(0), other = e.inputBuffer.getChannelData(1), place = heard.currentTime;
         if (Math.abs(place - lastPlace) > 1) forget();   // another song, or another part of it
         lastPlace = place;
+        for (var k = 0; k < data.length; k++) { var spot = (rolled + k) % reel; left[spot] = data[k]; right[spot] = other[k]; }
+        rolled += data.length; rolledAt = clock();
         for (var start = 0; start < data.length; start += hop) {
-          var deep = 0, all = 0;
-          for (var i = start; i < start + hop; i++) { slow += (data[i] - slow) * 0.02; deep += slow * slow; all += data[i] * data[i]; }
-          loud += all / hop; deep = Math.log(1e-7 + deep / hop); all = Math.log(1e-7 + all / hop);
-          starts[count % keep] = count ? Math.max(0, deep - lastLow) + 0.6 * Math.max(0, all - lastAll) : 0;
-          lastLow = deep; lastAll = all; count++;
+          var all = 0, rise = 0;
+          for (var i = start; i < start + hop; i++) all += data[i] * data[i];
+          loud += all / hop; all = Math.log(1e-7 + all / hop);
+          ranges.forEach(function(one) {
+            var now = strength(one, data, start);
+            if (one.last !== null) rise += one.weight * Math.min(4, Math.max(0, now - Math.max(one.last, one.slow)));
+            one.slow = one.slow === null ? now : one.slow + (now - one.slow) * 0.25;
+            one.last = now;
+          });
+          starts[count % keep] = rise; count++;
           recent += (Math.exp(all / 2) - recent) * 0.05;
           if (firstSound === null && all > -9) firstSound = place;
         }
@@ -82,39 +111,51 @@ enum SoundScript {
         if (offsets.length > 200) offsets.shift();
         if (steer) steer(data.length / context.sampleRate);
       };
+      function clock() { return performance.timeOrigin + performance.now(); }
       function middle(list) { var sorted = list.slice().sort(function(a, b) { return a - b; }); return sorted[sorted.length >> 1]; }
       // Beats per minute, a place in the song where a beat falls, and how sure that is.
       function beat() {
         var n = Math.min(count, keep), second = context.sampleRate / hop;
         if (n < 5 * second) return null;
         var list = new Float32Array(n), mean = 0, i, j;
-        for (i = 0; i < n; i++) { list[i] = Math.min(6, starts[(count - n + i) % keep]); mean += list[i] / n; }
+        for (i = 0; i < n; i++) { list[i] = starts[(count - n + i) % keep]; mean += list[i] / n; }
         for (i = 0; i < n; i++) list[i] -= mean;
         function alike(lag) {
           var whole = Math.floor(lag), part = lag - whole, sum = 0, top = n - whole - 1;
           for (var k = 0; k < top; k++) sum += list[k] * (list[k + whole] * (1 - part) + list[k + whole + 1] * part);
           return sum / top;
         }
-        var best = 0, bpm = 0;
+        var marks = [];
         for (var b = 65; b < 185; b += 0.5) {
           var lag = 60 / b * second, score = alike(lag) + 0.7 * alike(lag * 2) + 0.5 * alike(lag * 4);
-          score *= Math.exp(-0.5 * Math.pow(Math.log2(b / 110) / 0.65, 2));
-          if (score > best) { best = score; bpm = b; }
+          marks.push({bpm: b, score: score * Math.exp(-0.5 * Math.pow(Math.log2(b / 110) / 0.65, 2))});
         }
-        if (!bpm) return null;
-        // The exact speed is the one at which the beats line up best over the whole stretch.
+        // The likeliest speeds, and what each is easily mistaken for: triplets and dotted notes.
+        var tries = [];
+        marks.filter(function(m, i) {
+          return m.score > 0 && (!marks[i - 1] || m.score >= marks[i - 1].score) && (!marks[i + 1] || m.score > marks[i + 1].score);
+        }).sort(function(a, b) { return b.score - a.score; }).slice(0, 4).forEach(function(m) {
+          [1, 1.5, 2 / 3].forEach(function(k) {
+            var b = m.bpm * k;
+            if (b >= 65 && b < 185 && !tries.some(function(t) { return Math.abs(t / b - 1) < 0.01; })) tries.push(b);
+          });
+        });
+        // The right one, and its exact speed, is where the beats line up best over the whole stretch.
         var found = null, total = 0;
         for (i = 0; i < n; i++) total += Math.abs(list[i]);
-        for (var fine = bpm * 0.985; fine < bpm * 1.015; fine += bpm * 0.0005) {
+        if (!tries.length || !total) return null;
+        function look(bpm) {
           var power = 0, angle = 0;
           for (j = 1; j <= 4; j *= 2) {
-            var x = 0, y = 0, turn = 2 * Math.PI * j * fine / 60 / second;
-            for (i = 0; i < n; i++) { x += list[i] * Math.cos(turn * i); y += list[i] * Math.sin(turn * i); }
+            var x = 0, y = 0, turn = 2 * Math.PI * j * bpm / 60 / second, c = Math.cos(turn), d = Math.sin(turn), p = 1, q = 0;
+            for (i = 0; i < n; i++) { x += list[i] * p; y += list[i] * q; var next = p * c - q * d; q = p * d + q * c; p = next; }
             power += Math.hypot(x, y) / total / j;
             if (j === 1) angle = Math.atan2(y, x);
           }
-          if (!found || power > found.sure) found = {sure: power, bpm: fine, at: angle / (2 * Math.PI) * 60 / fine * second};
+          if (!found || power > found.sure) found = {sure: power, bpm: bpm, at: angle / (2 * Math.PI) * 60 / bpm * second};
         }
+        tries.forEach(function(b) { for (var f = b * 0.985; f < b * 1.015; f += b * 0.001) look(f); });
+        for (var near = found.bpm, f = near * 0.999; f < near * 1.001; f += near * 0.0002) look(f);
         var speed = heard.playbackRate;
         return {bpm: found.bpm / speed, at: middle(offsets) + (count - n + found.at) / second * speed, sure: found.sure, first: firstSound, quiet: loud / count < 0.0004};
       }
@@ -166,20 +207,69 @@ enum SoundScript {
           if (done === 1) steer = null;
         };
       }
-      var knobs = [[bass.gain, 0], [low.frequency, 22000], [high.frequency, 10], [send.gain, 0]];
+      // The song of this player, and the looped end of the song before it. Each goes through the same kind of channel.
+      var own = {bass: bass, low: low, high: high, fader: fader, send: send}, loop = null, looping = null;
+      function channel() {
+        var c = {bass: context.createBiquadFilter(), low: context.createBiquadFilter(), high: context.createBiquadFilter(), fader: context.createGain(), send: context.createGain()};
+        c.bass.type = 'lowshelf'; c.bass.frequency.value = 180; c.low.type = 'lowpass'; c.high.type = 'highpass';
+        c.send.gain.value = 0; c.fader.gain.value = 0;
+        c.bass.connect(c.low); c.low.connect(c.high); c.high.connect(c.fader); c.fader.connect(context.destination); c.fader.connect(c.send); c.send.connect(echo);
+        return c;
+      }
+      function knobs(c) { return [[c.bass.gain, 0], [c.low.frequency, 22000], [c.high.frequency, 10], [c.send.gain, 0]]; }
       function clear() {
-        knobs.forEach(function(k) { k[0].cancelScheduledValues(context.currentTime); k[0].setTargetAtTime(k[1], context.currentTime, 0.05); });
+        knobs(own).forEach(function(k) { k[0].cancelScheduledValues(context.currentTime); k[0].setTargetAtTime(k[1], context.currentTime, 0.05); });
+        if (!looping) return;
+        glide(loop.fader.gain, 0, 0.05);
+        try { looping.stop(context.currentTime + 0.1); } catch (e) {}
+        looping = null;
+      }
+      // Cuts a loop out of the end of a song and plays it on where that song is at this moment. A roll gets shorter and shorter,
+      // and the next song drops in where it ends. Says how long the transition takes.
+      function play(d) {
+        var size = d.left.length, beat = d.beat || 0.5, into = d.beat ? (((d.place - d.at) / d.speed) % beat + beat) % beat : 0, bar = d.style === 'roll' ? 4 : 8;
+        while (bar > 0.5 && (into + bar * beat) * d.rate > size) bar /= 2;
+        var passed = Math.max(0, (clock() - d.clock) / 1000) + 0.03, parts = [], all = 0, i;
+        if (d.style === 'roll') parts = (d.seconds >= 7 ? [4, 4, 2, 2, 1, 1, 1, 1] : [4, 2, 1, 0.5, 0.5]).map(function(p) { return Math.min(p, bar); });
+        else for (i = 0; i * bar * beat < into + passed + d.seconds + 0.5; i++) parts.push(bar);
+        var from = Math.max(0, Math.round(size - (into + bar * beat) * d.rate)), edge = Math.round(0.004 * d.rate);
+        parts.forEach(function(p) { all += Math.round(p * beat * d.rate); });
+        var tape = context.createBuffer(2, all, d.rate), at = 0;
+        parts.forEach(function(p) {
+          var n = Math.round(p * beat * d.rate);
+          [d.left, d.right].forEach(function(side, c) {
+            var to = tape.getChannelData(c);
+            for (var k = 0; k < n; k++) to[at + k] = (side[from + k] || 0) * Math.min(1, k / edge, (n - k) / edge);
+          });
+          at += n;
+        });
+        var skip = into + passed, seconds = d.style === 'roll' ? Math.max(0.5, all / d.rate - skip) : d.seconds;
+        if (!loop) loop = channel();
+        if (looping) try { looping.stop(); } catch (e) {}
+        looping = context.createBufferSource();
+        looping.buffer = tape;
+        looping.connect(loop.bass);
+        mix({side: 'out', style: d.style, seconds: seconds, beat: beat, top: d.top}, loop);
+        if (!d.only) mix({side: 'in', style: d.style, seconds: seconds, beat: beat}, own);
+        looping.start(context.currentTime + 0.03, Math.min(skip, all / d.rate));
+        // The next song comes in on one of its own beats.
+        if (d.to && heard && !d.only) {
+          var length = 60 / d.to.bpm, off = (heard.currentTime + seconds * (d.style === 'roll' ? 1 : 0.5) * heard.playbackRate - d.to.at) / length;
+          align((Math.round(off) - off) * length, heard.playbackRate);
+        }
+        return seconds;
       }
       // One side of a transition. Places run from 0 to 1 over its length, and levels are equal power.
-      function mix(m) {
-        var now = context.currentTime + 0.02, out = m.side === 'out', s = m.seconds;
-        knobs.forEach(function(k) { k[0].cancelScheduledValues(now); k[0].setValueAtTime(k[1], now); });
+      function mix(m, c) {
+        var now = context.currentTime + 0.02, out = m.side === 'out', s = m.seconds, top = m.top || 1;
+        var bass = c.bass, low = c.low, high = c.high, send = c.send;
+        knobs(c).forEach(function(k) { k[0].cancelScheduledValues(now); k[0].setValueAtTime(k[1], now); });
         function level(from, to) {
-          var g = fader.gain;
+          var g = c.fader.gain;
           g.cancelScheduledValues(now);
-          g.setValueAtTime(out ? 1 : 0, now);
-          g.setValueAtTime(out ? 1 : 0, now + from * s);
-          for (var k = 1; k <= 24; k++) g.linearRampToValueAtTime(out ? Math.cos(k / 24 * Math.PI / 2) : Math.sin(k / 24 * Math.PI / 2), now + (from + (to - from) * k / 24) * s);
+          g.setValueAtTime(out ? top : 0, now);
+          g.setValueAtTime(out ? top : 0, now + from * s);
+          for (var k = 1; k <= 24; k++) g.linearRampToValueAtTime(out ? top * Math.cos(k / 24 * Math.PI / 2) : Math.sin(k / 24 * Math.PI / 2), now + (from + (to - from) * k / 24) * s);
         }
         function turn(param, from, to, start, end) {
           param.setValueAtTime(from, now);
@@ -195,6 +285,19 @@ enum SoundScript {
         } else if (m.style === 'echo') {
           level(out ? 0.5 : 0.35, out ? 0.56 : 0.7);
           if (out) { echo.delayTime.value = m.beat ? m.beat * 0.75 : 0.375; turn(send.gain, 0, 0.8, 0.3, 0.45); }
+        } else if (m.style === 'roll') {
+          // The loop thins out while the next song hums below it. Then everything opens at once.
+          if (out) {
+            level(0.985, 1);
+            turn(high.frequency, 10, 1400, 0.15, 1);
+            echo.delayTime.value = m.beat ? m.beat * 0.75 : 0.375;
+            turn(send.gain, 0, 0.7, 0.75, 1);
+          } else {
+            turn(low.frequency, 260, 22000, 0.97, 1);
+            var g = c.fader.gain;
+            g.cancelScheduledValues(now); g.setValueAtTime(0, now);
+            g.linearRampToValueAtTime(0.55, now + 0.5 * s); g.setValueAtTime(0.55, now + 0.97 * s); g.linearRampToValueAtTime(1, now + s);
+          }
         } else if (m.style === 'cut') {
           level(out ? 0.97 : 0.94, 1);
         } else level(0, 1);
@@ -206,12 +309,24 @@ enum SoundScript {
           order.bands.forEach(function(gain, i) { glide(bands[i].gain, gain, 0.05); });
           glide(room.gain, Math.pow(10, order.room / 20), 0.05);
         }
-        if (order.ask) e.source.postMessage({mixdeckHeard: {ask: order.ask, beat: beat(), level: recent * fader.gain.value, place: heard ? heard.currentTime : 0, rate: heard ? heard.playbackRate : 1, clock: performance.timeOrigin + performance.now()}}, app);
+        if (order.ask) e.source.postMessage({mixdeckHeard: {ask: order.ask, beat: beat(), level: recent * fader.gain.value, place: heard ? heard.currentTime : 0, rate: heard ? heard.playbackRate : 1, clock: clock()}}, app);
+        if (order.tape) {
+          var size = Math.min(rolled, reel), one = new Float32Array(size), two = new Float32Array(size);
+          for (var n = 0; n < size; n++) { one[n] = left[(rolled - size + n) % reel]; two[n] = right[(rolled - size + n) % reel]; }
+          var speed = heard ? heard.playbackRate : 1;
+          e.source.postMessage({mixdeckHeard: {ask: order.tape, left: one, right: two, rate: context.sampleRate, speed: speed, clock: rolledAt,
+            place: offsets.length ? middle(offsets) + count * hop / context.sampleRate * speed : lastPlace}}, app, [one.buffer, two.buffer]);
+        }
+        if (order.deck) {
+          var takes = 0;
+          try { takes = context.state === 'running' ? play(order.deck) : 0; } catch (x) {}
+          e.source.postMessage({mixdeckHeard: {ask: order.deck.ask, seconds: takes}}, app);
+        }
         if (order.forget) forget();
         if (order.rate && heard) heard.playbackRate = order.rate;
         if (order.align && heard) align(order.align.by, order.align.rate);
         if (order.settle && heard) settle(order.settle);
-        if (order.mix) mix(order.mix);
+        if (order.mix) mix(order.mix, own);
         if (order.clear) clear();
         if (order.fade) {
           // Equal power: the music stays as loud as it was while one song turns into the other.

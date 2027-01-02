@@ -22,8 +22,20 @@ struct PlayingCard: Encodable, Equatable {
 /// Small scripts that run inside YouTube's and SoundCloud's frames. They only listen to Mixdeck's own page.
 enum FrameScripts {
     static func sources(for app: URL) -> [String] {
-        [nowPlaying, motion, adverts].map { $0.replacingOccurrences(of: "%APP%", with: "https://" + (app.host ?? "")) }
+        [nowPlaying, motion, adverts, bare].map { $0.replacingOccurrences(of: "%APP%", with: "https://" + (app.host ?? "")) }
     }
+
+    /// Mixdeck has its own title and buttons, so YouTube's stay off the picture. During an advert everything shows as YouTube made it.
+    private static let bare = #"""
+    (function() {
+      if (window === window.top || window.parent !== window.top || !/(^|\.)youtube(-nocookie)?\.com$/.test(location.hostname)) return;
+      var parts = ['.ytmWatchPlayerControlsHost', '.player-controls-background-container', '.fullscreen-controls', '.ytp-chrome-top', '.ytp-chrome-bottom',
+        '.ytp-gradient-top', '.ytp-gradient-bottom', '.ytp-watermark', '.ytp-pause-overlay', '.ytp-impression-link', '.ytp-ce-element', '.ytp-bezel', '.ytp-bezel-text-wrapper'];
+      var style = document.createElement('style');
+      style.textContent = parts.map(function(part) { return 'html:not(:has(.ad-showing)) ' + part; }).join(',') + '{opacity:0!important;pointer-events:none!important}';
+      (function add() { if (document.documentElement) document.documentElement.appendChild(style); else setTimeout(add, 10); })();
+    })();
+    """#
 
     /// Tells when YouTube shows an advert, which has to stay open to taps. Otherwise Mixdeck's own buttons do everything.
     private static let adverts = #"""

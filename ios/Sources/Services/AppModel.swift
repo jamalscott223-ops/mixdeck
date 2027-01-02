@@ -133,6 +133,8 @@ final class AppModel {
     @ObservationIgnored private var genreTask: Task<Void, Never>?
     @ObservationIgnored private var heard = 0.0
     @ObservationIgnored private var lastPosition = 0.0
+    /// Where the song was last jumped to, or started.
+    @ObservationIgnored private var landed = 0.0
     /// The video that already got its second try after a hiccup.
     @ObservationIgnored private var retried: String?
     /// Where the last saved place in the song is.
@@ -221,7 +223,7 @@ final class AppModel {
     /// Counts real listening time, ignoring seeks.
     private func tick(_ now: Double) {
         let step = now - lastPosition
-        if step > 0, step < 2 { heard += step; clearRefusals() }
+        if step > 0, step < 2 { heard += step; clearRefusals() } else if step != 0 { landed = now }
         lastPosition = now
         if abs(now - placeSaved) > 10 { savePlace() }
         if heard > 2 { prepareNext(); blend(at: now) }
@@ -1018,6 +1020,8 @@ final class AppModel {
         let overlaps = player.canOverlap
         // Without an overlap an early end is only a cut, so the song plays out, unless the user chose where to leave it.
         guard overlaps || plan.leaveAt != nil else { return }
+        // After a jump it listens for a moment first, unless the song is nearly over. Without the sound there is nothing to mix.
+        if overlaps, (0..<5).contains(now - landed), player.duration - now > 4 { return }
         // Lining the beats up takes a moment before the next song is heard.
         let early = overlaps ? (plan.seconds + 1.5) * player.rate + outro(of: player.duration) : 0.2
         switch Handover.at(now, duration: player.duration, early: early, leaveAt: plan.leaveAt) {

@@ -66,7 +66,7 @@ struct MixNow: View {
         if player.isMixing { return "Mixing into this song" }
         if let at = app.mixesAt { return "Mixes into \(next.title) at \(clock(at))" }
         // Said plainly, so a song that only follows on isn't taken for a mix that went wrong.
-        if player.status == .playing, player.soundState == .unavailable { return "Can’t mix this one. \(next.title) plays after it." }
+        if player.status == .playing, player.soundState == .unavailable { return "Next: \(next.title). It starts right after this one." }
         return "Next: \(next.title)"
     }
 }

@@ -86,11 +86,12 @@ struct SoundSettings: Codable, Equatable {
 /// How one song goes into another. Auto DJ makes its own, and the user can save one for any two songs.
 struct SongMix: Codable, Equatable {
     enum Style: String, Codable, CaseIterable, Identifiable {
-        case auto, smooth, bass, filter, echo, cut
+        case auto, roll, smooth, bass, filter, echo, cut
         var id: Self { self }
         var label: String {
             switch self {
             case .auto: "Automatic"
+            case .roll: "Loop Drop"
             case .smooth: "Smooth Fade"
             case .bass: "Bass Swap"
             case .filter: "Filter"
@@ -101,6 +102,7 @@ struct SongMix: Codable, Equatable {
         var about: String {
             switch self {
             case .auto: "Mixdeck picks what fits the two songs."
+            case .roll: "The end of the song loops faster and faster, then the next one drops in."
             case .smooth: "One song fades out while the other fades in."
             case .bass: "Both play together, and halfway the bass jumps from one to the other."
             case .filter: "One song thins out while the other opens up. Good for songs that don’t match."
@@ -171,6 +173,7 @@ enum Handover: Equatable {
         // Past the user's place, as after a jump, the song plays on to its end.
         let leave = leaveAt.map { $0 < end && now < $0 + 3 ? $0 : end } ?? end
         if now >= leave { return .go }
-        return now >= leave - 45 ? .getReady : .stay
+        // Early, so the next song is known by the time the user jumps ahead or presses Mix Now.
+        return now >= min(12, leave - 45) ? .getReady : .stay
     }
 }

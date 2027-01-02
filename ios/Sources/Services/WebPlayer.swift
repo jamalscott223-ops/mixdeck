@@ -28,8 +28,7 @@ final class WebPlayer: NSObject {
     var sound = SoundSettings() {
         didSet {
             guard sound != oldValue else { return }
-            soundFailures = 0
-            plainVideo = nil
+            forgetFailures()
             if mode != wantedMode { reload() } else { sendBands() }
         }
     }
@@ -39,12 +38,16 @@ final class WebPlayer: NSObject {
     /// How the page was built: the plain player, one with the equalizer, or two of those that can overlap.
     private enum Mode: String { case plain, equalizer, overlap }
     @ObservationIgnored private var mode = Mode.plain
-    /// A video that only plays without the equalizer.
-    @ObservationIgnored private var plainVideo: String?
+    /// Videos that only play without the equalizer and the DJ. Each song gets its own chance, so one of these never stops the rest.
+    @ObservationIgnored private var plainVideos: Set<String> = []
+    /// Songs in a row without controlled sound. Many mean that something else is wrong, so it rests for a few minutes.
     @ObservationIgnored private var soundFailures = 0
+    @ObservationIgnored private var restsUntil = Date.distantPast
+    @ObservationIgnored private var secondTry: String?
+    private func forgetFailures() { soundFailures = 0; plainVideos = []; restsUntil = .distantPast; secondTry = nil }
     /// Auto DJ is on, or there are saved mixes, so two songs have to be able to play together.
     var mixes = false {
-        didSet { if mixes != oldValue, mode != wantedMode { soundFailures = 0; plainVideo = nil; reload() } }
+        didSet { if mixes != oldValue { forgetFailures(); if mode != wantedMode { reload() } } }
     }
     /// Players that show an advert at the moment.
     fileprivate(set) var adverts = 0
@@ -63,7 +66,7 @@ final class WebPlayer: NSObject {
         if report.count > 60 { report.removeFirst(report.count - 60) }
     }
     private var wantedMode: Mode {
-        guard sound.isOn || mixes, soundFailures < 3, plainVideo == nil || plainVideo != videoID else { return .plain }
+        guard sound.isOn || mixes, restsUntil < Date(), videoID.map({ !plainVideos.contains($0) }) ?? true else { return .plain }
         return sound.crossfade > 0 || mixes ? .overlap : .equalizer
     }
     /// Two songs can play over each other right now.
@@ -134,7 +137,8 @@ final class WebPlayer: NSObject {
         guard mode != .plain, let id = videoID, !SoundCloud.isSong(id) else { return }
         note("This song only plays without the DJ")
         soundFailures += 1
-        plainVideo = id
+        if soundFailures >= 6 { soundFailures = 0; restsUntil = Date().addingTimeInterval(300) }
+        plainVideos.insert(id)
         reload()
     }
     private func sendBands() {
@@ -202,11 +206,11 @@ final class WebPlayer: NSObject {
         startWatchdog()
         holdPageAwake()
     }
-    func pause() { watchdog?.cancel(); script("cut()"); run("pauseVideo()"); needsTap = false; if isPlaying { status = .paused } }
+    func pause() { watchdog?.cancel(); prepared = nil; script("cut()"); run("pauseVideo()"); needsTap = false; if isPlaying { status = .paused } }
     func seek(to seconds: Double) {
         position = seconds
         jump = (to: seconds, until: Date().addingTimeInterval(1.5))
-        run("seekTo(\(seconds),true)")
+        script("jump(\(seconds))")
     }
     func setRate(_ new: Double) {
         rate = new
@@ -255,17 +259,18 @@ final class WebPlayer: NSObject {
         case "mixed":
             lastMix = SongMix.summary(style: body["style"] as? String ?? "", matched: body["matched"] as? Bool ?? false,
                                       from: body["from"] as? Double ?? 0, to: body["to"] as? Double ?? 0)
-            note("Mixing: \(lastMix ?? "")")
+            note("Mixing: \(lastMix ?? "")\(body["looped"] as? Bool == true ? ", looped" : ", both playing")")
         case "levels":
             note("Halfway: first song \(Self.level(body["from"])), next song \(Self.level(body["to"]))")
         case "alone":
-            lastMix = "Faded out, then in"
+            note("The iPhone stopped the first song, so its loop takes over")
+        case "nowarmup":
             UserDefaults.standard.set(UIDevice.current.systemVersion, forKey: Self.aloneKey)
-            note("This iPhone plays one song at a time, so the mix is a fade")
+            note("The iPhone plays one song at a time, so mixes use a loop")
         case "mixend": isMixing = false
         case "ready":
             ready = true
-            script("userRate=\(rate);alone=\(UserDefaults.standard.string(forKey: Self.aloneKey) == UIDevice.current.systemVersion)")
+            script("userRate=\(rate);alone=noWarmup=\(UserDefaults.standard.string(forKey: Self.aloneKey) == UIDevice.current.systemVersion)")
             sendBands()
             sendCard()
             if let id = videoID {
@@ -322,7 +327,7 @@ final class WebPlayer: NSObject {
     }
 
     /// The iOS version that let only one song sound at a time. After an update it is tried again.
-    private static let aloneKey = "playsAlone"
+    private static let aloneKey = "oneSongAtATime"
     private static func level(_ value: Any?) -> String {
         guard let level = value as? Double, level >= 0 else { return "unknown" }
         return level < 0.003 ? "silent" : "heard"
@@ -336,7 +341,10 @@ final class WebPlayer: NSObject {
         case "on": soundState = .on; soundFailures = 0
         case "plain": soundState = .unavailable
         case "quiet": if status == .playing, !isMixing { onQuiet() }
-        case "silent": if status == .playing { playPlain() }   // better the plain song than none
+        case "silent":
+            guard status == .playing, let id = videoID else { return }
+            // A fresh page often helps. If not, better the plain song than none.
+            if secondTry == id { playPlain() } else { secondTry = id; reload() }
         default: break
         }
     }
@@ -377,11 +385,11 @@ final class WebPlayer: NSObject {
           if (i !== active) {
             if (warmup && warmup.i === i && e.data === 1) return listen();
             // The iPhone doesn't let two songs sound together after all.
-            if (going && going.began && going.was === i && e.data === 2 && !going.solo && going.old.getDuration() - going.old.getCurrentTime() > 1) solo(0.5);
+            if (going && going.mixing && going.was === i && e.data === 2 && !going.solo && !going.decked && going.old.getDuration() - going.old.getCurrentTime() > 1) rescue();
             return;
           }
           // The silent warm-up must never stop the music. If it does, there won't be another.
-          if (e.data === 2 && warmup && warmup.heard && Date.now() - warmup.heard < 1500) { noWarmup = alone = true; stopWarmup(); p.playVideo(); return; }
+          if (e.data === 2 && warmup && !warmup.done && Date.now() - warmup.heard < 1500 && Date.now() - jumped > 3000) { noWarmup = alone = true; say('nowarmup'); stopWarmup(); p.playVideo(); return; }
           if (going && !going.began && e.data === 1) overlap();
           say('state', e.data); tick();
         },
@@ -403,6 +411,7 @@ final class WebPlayer: NSObject {
       var old = p;
       active = to;
       p = to === 2 ? makeCloud() : players[to];
+      p.unMute();
       front();
       old.stopVideo();
     }
@@ -520,15 +529,32 @@ final class WebPlayer: NSObject {
     // Asks a player what beat it hears.
     var asked = 0, answers = {};
     addEventListener('message', function(e) { var h = e.data && e.data.mixdeckHeard; if (h && answers[h.ask]) { answers[h.ask](h); delete answers[h.ask]; } });
-    function ask(i) {
+    function request(i, order, transfer) {
       if (i === 2) return Promise.resolve(null);   // SoundCloud's sound can't be heard here
       return new Promise(function(done) {
-        var id = ++asked;
+        var id = ++asked, frame = document.getElementById('p' + i);
         answers[id] = done;
-        tell(i, {ask: id});
+        if (frame && frame.contentWindow) frame.contentWindow.postMessage({mixdeckSound: order(id)}, '*', transfer || []);
         setTimeout(function() { if (answers[id]) { delete answers[id]; done(null); } }, 1500);
       });
     }
+    function ask(i) { return request(i, function(id) { return {ask: id}; }); }
+
+    // The beat of songs heard before. It stays right after a jump, and lets a song be mixed without listening to it first.
+    var known = {};
+    try { known = JSON.parse(localStorage.getItem('beats') || '{}'); } catch (e) {}
+    function learn(id, beat) {
+      if (!id || !beat || beat.sure < 0.19 || (known[id] && known[id].sure >= beat.sure)) return;
+      known[id] = {bpm: beat.bpm, at: beat.at, sure: beat.sure, first: beat.first};
+      var all = Object.keys(known);
+      if (all.length > 600) delete known[all[0]];
+      try { localStorage.setItem('beats', JSON.stringify(known)); } catch (e) {}
+    }
+    if (mode === 'overlap') setInterval(async function() {
+      if (going || !p || active === 2 || p.getPlayerState() !== 1) return;
+      var id = current(), h = await ask(active);
+      if (h && !going && id === current()) learn(id, h.beat);
+    }, 7000);
 
     // The next song runs without being heard for a few seconds, to find its beat and where its sound begins. Then it waits.
     function prepare(id, at, free) {
@@ -537,6 +563,10 @@ final class WebPlayer: NSObject {
       warmup = {i: i, key: id + '@' + at, at: at, heard: 0, beat: null, start: at, tries: free ? 2 : 0};
       tell(i, {fade: [0, 0, 0], clear: 1, forget: 1});
       players[i].mute();
+      if (known[id]) {
+        warmup.beat = known[id]; warmup.start = startOf(warmup); warmup.heard = 1; warmup.done = true;
+        return players[i].cueVideoById({videoId: id, startSeconds: warmup.start});
+      }
       if (noWarmup) players[i].cueVideoById({videoId: id, startSeconds: at}); else players[i].loadVideoById({videoId: id, startSeconds: at});
     }
     function listen() {
@@ -549,6 +579,7 @@ final class WebPlayer: NSObject {
         var h = await ask(w.i);
         if (warmup !== w) return;
         w.beat = h && h.beat;
+        learn(w.key.split('@')[0], w.beat);
         // Music videos can open with a long quiet scene. Looks further on for the music.
         if (w.tries && w.beat && w.beat.quiet) { w.tries--; w.at += 15; q.seekTo(w.at, true); tell(w.i, {forget: 1}); return setTimeout(check, 11000); }
         w.start = startOf(w);
@@ -561,10 +592,14 @@ final class WebPlayer: NSObject {
       var b = w.beat, start = w.at;
       if (!b) return start;
       if (b.first !== null && b.first > start + 0.4 && b.first < start + 8) start = b.first - 0.05;
-      if (b.sure > 0.15) { var beat = 60 / b.bpm; start = b.at + Math.ceil((start - b.at) / beat - 0.05) * beat; }
+      if (b.sure > 0.19) { var beat = 60 / b.bpm; start = b.at + Math.ceil((start - b.at) / beat - 0.05) * beat; }
       return Math.max(0, start);
     }
     function stopWarmup() { if (!warmup) return; var q = players[warmup.i]; warmup = null; if (q) { q.mute(); q.stopVideo(); } }
+
+    // The user goes to another place. In the middle of a mix that is a place in the new song.
+    var jumped = 0;
+    function jump(s) { jumped = Date.now(); if (going) cut(); p.seekTo(s, true); }
 
     // Where two songs may not sound together, one fades out and then the next fades in.
     var alone = false;
@@ -582,46 +617,43 @@ final class WebPlayer: NSObject {
       var ready = warmup && warmup.key === id + '@' + at ? warmup : null;
       if (ready) warmup = null;
       cut();
-      going = {old: p, was: active, plan: plan, began: false, since: Date.now(), beat: ready && ready.beat};
-      if (alone) tell(active, {fade: [null, 0, 2]});
+      var leaving = current();
+      going = {old: p, was: active, from: leaving, plan: plan, began: false, since: Date.now(), beat: ready && ready.beat};
+      if (alone && (active === 2 || isCloud(id))) tell(active, {fade: [null, 0, 2]});
       active = slotFor(id);
       p = active === 2 ? makeCloud() : players[active];
       front();
       tell(active, {fade: [0, 0, 0]});
       p.mute();
       if (ready && (ready.done || noWarmup)) p.playVideo();
-      else if (ready) { p.seekTo(at, true); p.playVideo(); if (ready.heard) overlap(); }
+      else if (ready) { p.mute(); p.seekTo(at, true); p.playVideo(); if (ready.heard) overlap(); }
       else p.loadVideoById({videoId: id, startSeconds: at});
     }
     async function overlap() {
       var g = going, plan = g.plan;
       if (g.began) return;
       g.began = true;
-      if (alone) {
-        await new Promise(function(r) { setTimeout(r, Math.max(0, 2000 - (Date.now() - g.since))); });
-        if (going !== g) return;
-        p.unMute();
-        return solo(0.8);
-      }
-      // The new song started muted, because an iPhone pauses the old one when another starts with sound.
-      p.unMute();
+      var plain = g.was === 2 || active === 2;
+      if (plain && alone) return solo(0.8);
+      // The new song still runs without sound here, because an iPhone may stop the old one as soon as another is heard.
       var pair = await Promise.all([ask(g.was), ask(active)]);
       if (going !== g || g.solo) return;
-      var a = pair[0], b = pair[1], found = a && a.beat, mine = g.beat || (b && b.beat), rate = userRate, matched = false, length = 0;
-      if (plan.match && found && mine && found.sure > 0.15 && mine.sure > 0.15) {
+      var a = pair[0], b = pair[1], found = (a && a.beat) || known[g.from], mine = g.beat || known[current()] || (b && b.beat), rate = userRate, matched = false, length = 0;
+      if (found && !(found.sure > 0.19)) found = null;
+      if (plan.match && a && found && mine && mine.sure > 0.19) {
         // Half and double speed count as the same beat.
         var speed = found.bpm * a.rate, ratio = speed / mine.bpm / userRate;
         while (ratio > 1.42) ratio /= 2;
         while (ratio < 0.7) ratio *= 2;
-        if (Math.abs(ratio - 1) <= 0.09) { rate = ratio * userRate; matched = true; length = 60 / Math.max(speed, mine.bpm * rate); }
+        if (Math.abs(ratio - 1) <= 0.12) { rate = ratio * userRate; matched = true; length = 60 / Math.max(speed, mine.bpm * rate); }
       }
       if (matched) {
         tell(active, {rate: rate});
         for (var turn = 0; turn < 2; turn++) {
           pair = await Promise.all([ask(g.was), ask(active)]);
           if (going !== g || g.solo) return;
-          a = pair[0]; b = pair[1];
-          if (!a || !b) break;
+          a = pair[0] || a; b = pair[1];
+          if (!b) break;
           var then = b.clock, old = a.place + (then - a.clock) / 1000 * a.rate;
           var by = ((old - found.at) / a.rate - (b.place - mine.at) / rate) / length;
           by = (by - Math.round(by)) * length;
@@ -632,20 +664,64 @@ final class WebPlayer: NSObject {
         }
       }
       g.matched = matched;
-      var left = g.old.getDuration() - g.old.getCurrentTime();
-      var seconds = Math.max(0.5, Math.min(plan.seconds, left > 0 ? left / (a ? a.rate : 1) - 0.2 : plan.seconds));
-      var style = plan.style !== 'auto' ? plan.style : g.was === 2 || active === 2 || seconds < 5 ? 'smooth' : matched ? 'bass' : 'filter';
+      g.found = found; g.to = !matched && mine && mine.sure > 0.19 ? {bpm: mine.bpm, at: mine.at} : null; g.speed = a ? a.rate : 1;
+      var ends = g.old.getDuration() - g.old.getCurrentTime(), left = ends > 0 ? ends / g.speed - 0.2 : 0;
+      var style = plan.style !== 'auto' ? plan.style : plain ? 'smooth' : matched ? 'bass' : found ? 'roll' : 'echo';
+      g.style = style;
+      // Both songs really play together when their beats fit and there is enough left of the first. Otherwise its end is looped.
+      if (!plain && (alone || style === 'roll' || !matched || left < plan.seconds) && await deck(style, plan.seconds, 1, false)) return;
+      if (going !== g || g.solo) return;
+      if (alone) { p.unMute(); return solo(0.8); }
+      if (style === 'roll') style = 'filter';
+      var seconds = g.seconds = Math.max(0.5, left > 0 ? Math.min(plan.seconds, left) : plan.seconds);
+      g.mixing = Date.now();
+      p.unMute();
       tell(g.was, {mix: {side: 'out', style: style, seconds: seconds, beat: length}});
       tell(active, {mix: {side: 'in', style: style, seconds: seconds, beat: length}});
-      webkit.messageHandlers.player.postMessage({event: 'mixed', style: style, matched: matched, from: found ? found.bpm : 0, to: mine ? mine.bpm : 0});
-      // Halfway both should be heard. The DJ report says whether they were.
+      mixed(g, style, false);
+      check(g, seconds);
+      // An echo rings on for a moment.
+      g.timer = setTimeout(cut, seconds * 1000 + (style === 'echo' ? 2500 : 300));
+    }
+    function mixed(g, style, looped) {
+      var to = g.beat || known[current()];
+      webkit.messageHandlers.player.postMessage({event: 'mixed', style: style, matched: !!g.matched, looped: looped, from: g.found ? g.found.bpm : 0, to: to ? to.bpm : 0});
+    }
+    // Halfway both should be heard. The DJ report says whether they were.
+    function check(g, seconds) {
       setTimeout(async function() {
-        if (going !== g || g.solo) return;
+        if (going !== g || g.solo || g.decked) return;
         var both = await Promise.all([ask(g.was), ask(active)]);
         webkit.messageHandlers.player.postMessage({event: 'levels', from: both[0] ? both[0].level : -1, to: both[1] ? both[1].level : -1});
       }, seconds * 500);
-      // An echo rings on for a moment.
-      g.timer = setTimeout(cut, seconds * 1000 + (style === 'echo' ? 2500 : 300));
+    }
+    // Loops the last bars of the old song in the new song's own player. That always sounds together with it, on any iPhone.
+    async function deck(style, seconds, top, only) {
+      var g = going;
+      g.decked = true;
+      var t = await request(g.was, function(id) { return {tape: id}; });
+      if (going !== g) return true;
+      if (!t || t.left.length < t.rate * 1.2) { g.decked = false; return false; }
+      var beat = g.found ? 60 / (g.found.bpm * t.speed) : 0;
+      var d = {left: t.left, right: t.right, rate: t.rate, clock: t.clock, place: t.place, speed: t.speed, beat: beat, at: g.found ? g.found.at : 0, style: style, seconds: seconds, top: top, only: only, to: g.to};
+      var playing = request(active, function(id) { d.ask = id; return {deck: d}; }, [t.left.buffer, t.right.buffer]);
+      var answer = await playing;
+      if (going !== g) return true;
+      if (!answer || !answer.seconds) { g.decked = false; return false; }
+      tell(g.was, {fade: [null, 0, 0.04]});
+      setTimeout(function() { if (going === g) { g.old.pauseVideo(); p.unMute(); } }, 50);
+      if (!only) mixed(g, style, true);
+      clearTimeout(g.timer);
+      g.timer = setTimeout(cut, answer.seconds * 1000 + (style === 'echo' || style === 'roll' ? 2200 : 300));
+      return true;
+    }
+    // The iPhone stopped the old song in the middle of a mix. Its loop takes over from there.
+    async function rescue() {
+      var g = going, done = Math.min(1, (Date.now() - g.mixing) / 1000 / g.seconds);
+      alone = true;
+      say('alone');
+      var ok = await deck(g.style === 'roll' ? 'smooth' : done < 0.1 ? g.style : 'smooth', Math.max(1, g.seconds * (1 - done)), Math.cos(done * Math.PI / 2) || 0.01, true);
+      if (!ok && going === g) solo(0.5);
     }
     // Ends an overlap, finished or not, with only the new song left.
     function cut() {
@@ -654,8 +730,7 @@ final class WebPlayer: NSObject {
       var done = going;
       going = null;
       clearTimeout(done.timer);
-      done.old.stopVideo();
-      done.old.unMute();
+      done.old.stopVideo();   // stays muted until it is used again
       p.unMute();
       say('mixend');
       tell(active, {fade: [null, 1, 0.1], clear: 1});
