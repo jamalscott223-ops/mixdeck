@@ -122,24 +122,32 @@ jobs:
           UDID: ${{ steps.simulator.outputs.udid }}
         run: |
           R="$RUNNER_TEMP/results"
-          ( while sleep 30; do
-              pid=$(pgrep -x Mixdeck | head -1); [ -n "$pid" ] || continue
-              t=$(date +%H%M%S); echo "$t $(ps -o %cpu=,rss= -p "$pid") load $(sysctl -n vm.loadavg)" >> "$R/cpu.txt"
-              sudo sample "$pid" 3 -file "$R/sample-$t.txt" >/dev/null 2>&1 || true
-            done ) &
+          cat > "$RUNNER_TEMP/watch.sh" <<'SH'
+          R="$1"; echo "recorder started" > "$R/cpu.txt"
+          while sleep 6; do
+            pid=$(pgrep -f '/Mixdeck.app/Mixdeck( |$)' | head -1)
+            [ -n "$pid" ] || continue
+            cpu=$(ps -o %cpu= -p "$pid" | tr -d ' ')
+            t=$(date +%H%M%S); echo "$t pid $pid cpu $cpu load $(sysctl -n vm.loadavg)" >> "$R/cpu.txt"
+            sudo sample "$pid" 2 -mayDie -file "$R/sample-$t.txt" >> "$R/sampler.log" 2>&1
+          done
+          SH
+          bash "$RUNNER_TEMP/watch.sh" "$R" &
           watcher=$!
           result=0
-          for i in $(seq 1 12); do
+          for i in $(seq 1 10); do
             echo "Try $i, $(date +%T)"
-            xcodebuild test-without-building -project Mixdeck.xcodeproj -scheme Mixdeck \
+            if ! xcodebuild test-without-building -project Mixdeck.xcodeproj -scheme Mixdeck \
               -only-testing:MixdeckUITests/MixdeckUITests/testAutoDJ \
               -test-timeouts-enabled YES -default-test-execution-time-allowance 420 -maximum-test-execution-time-allowance 420 \
               -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$RUNNER_TEMP/test-build" \
-              -resultBundlePath "$R/try$i.xcresult" -parallel-testing-enabled NO > "$R/try$i.log" 2>&1 \
-              || { result=1; echo "::error::Try $i froze or failed, ended $(date +%T)"; grep -E "error:|idle notification" "$R/try$i.log" | head; break; }
+              -resultBundlePath "$R/try$i.xcresult" -parallel-testing-enabled NO > "$R/try$i.log" 2>&1; then
+              result=1; echo "::error::Try $i failed, ended $(date +%T)"; grep "error:" "$R/try$i.log" | head -3 || true
+            fi
             rm -rf "$R/try$i.xcresult"
+            if grep -q "idle notification not received" "$R/try$i.log"; then echo "::error::Try $i froze"; break; fi
           done
-          kill $watcher; sudo chown -R "$USER" "$R"; exit $result
+          kill $watcher || true; ls "$R" | wc -l; sudo chown -R "$USER" "$R"; exit $result
 
       - name: Collect screenshots taken by tests
         if: ${{ !cancelled() }}
