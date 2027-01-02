@@ -202,7 +202,7 @@ struct SectionsList: View {
                 Section { Button("Rebuild the Rest of the Set") { app.refreshSet(); dismiss() } } footer: { Text("Songs you queued yourself stay.") }
             case .off:
                 Section {
-                    Button("See the Songs") { app.setDJ(true); dismiss() }.disabled(!library.data.sections.contains(where: \.isOn))
+                    Button("See the Songs") { app.setDJ(true); dismiss() }.disabled(!app.library.data.sections.contains(where: \.isOn))
                         .accessibilityIdentifier("planSetButton")
                 }
             }
