@@ -9,7 +9,7 @@ import SwiftUI
 @MainActor @Observable
 final class AppModel {
     enum DJState: Equatable { case off, reviewing, running }
-    enum Tab: Hashable { case home, search, dj, library }
+    enum Tab: Hashable { case home, search, playlists, dj, library }
     /// Every screen that can be pushed, from any tab.
     enum Route: Hashable {
         case playlist(UUID), smart(UUID), editSmart(UUID), songs, liked, history, stats, settings
@@ -238,12 +238,10 @@ final class AppModel {
 
     func play(_ ids: [String], startingAt i: Int = 0, shuffled: Bool = false) {
         var list = ids
-        var start = i
         if shuffled {
             let data = library.data
             let wanted = list.filter { id in data.songs[id].map { !data.isUnwanted($0) } ?? true }
-            list = mixedUp(wanted.isEmpty ? list : wanted) { $0 }
-            start = 0
+            if !wanted.isEmpty { list = wanted }
         }
         guard !list.isEmpty else { return }
         undo = nil   // it would bring back a queue that is gone
@@ -253,7 +251,9 @@ final class AppModel {
         // Picking songs by hand is a manual choice, so an active set ends here.
         if dj == .running { setDJ(false) }
         mixSeed = nil
-        queue.play(list, startingAt: start)
+        var new = queue
+        if shuffled { new.play(list, shuffledBy: { mixedUp($0) { $0.songID } }) } else { new.play(list, startingAt: i) }
+        queue = new
         retryCurrent()
         startCurrent()
     }
@@ -322,9 +322,13 @@ final class AppModel {
     private func retryCurrent() {
         if let song = currentSong, song.unplayable { library.edit(song.id) { $0.unplayable = false } }
     }
-    func shuffleQueue() {
-        let next = mixedUp(queue.upNext) { $0.songID }
-        changeQueue("Shuffled what’s next") { $0.replaceUpNext(next) }
+    var isShuffled: Bool { queue.isShuffled }
+    /// On mixes up what is next. Off puts what is left back in order.
+    func toggleShuffle() {
+        undo = nil   // it would bring back the order from before
+        var new = queue
+        if new.isShuffled { new.unshuffle() } else { new.shuffle { mixedUp($0) { $0.songID } } }
+        queue = new
     }
     private func mixedUp<T>(_ items: [T], _ id: (T) -> String) -> [T] {
         let songs = library.data.songs, yesterday = Date().addingTimeInterval(-86_400)
@@ -1205,9 +1209,9 @@ final class AppModel {
     }
     func openImport(_ link: String? = nil, startNow: Bool = false) {
         if let link { incomingLink = (link, startNow) }
-        tab = .library
+        tab = .playlists
         showsNowPlaying = false
-        paths[.library] = [.importStart]
+        paths[.playlists] = [.importStart]
     }
 
     /// Works through an import until it is done, the user leaves, or YouTube asks for a break.

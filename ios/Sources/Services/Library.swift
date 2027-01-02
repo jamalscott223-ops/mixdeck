@@ -388,7 +388,6 @@ final class Library {
     }
     /// Names of the folders in use.
     var folders: [String] { Set(data.playlists.compactMap(\.folder)).sorted { $0.localizedStandardCompare($1) == .orderedAscending } }
-    var pinnedFirst: [Playlist] { data.playlists.filter(\.isPinned) + data.playlists.filter { !$0.isPinned } }
 
     func deletePlaylist(_ id: UUID) { CoverStore.remove(playlist(id)?.cover); data.playlists.removeAll { $0.id == id } }
 

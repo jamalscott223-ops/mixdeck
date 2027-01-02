@@ -4,59 +4,75 @@ struct HomeView: View {
     @Environment(AppModel.self) private var app
     @Environment(Library.self) private var library
 
+    private var person: HomePerson {
+        HomePerson(hasMusic: !library.data.library.isEmpty || !library.data.playlists.isEmpty,
+                   hasPicks: !library.liked.isEmpty || library.data.playlists.contains { !$0.songIDs.isEmpty },
+                   hasHistory: !library.data.history.isEmpty,
+                   hasMixes: !mixes.isEmpty,
+                   hasReleases: !app.discovery.releases.isEmpty,
+                   plays: library.data.plays.count)
+    }
+    private var mixes: [ForYouMix] { [app.discovery.fresh].compactMap { $0 } + app.discovery.mixes }
+
     var body: some View {
+        let blocks = person.blocks
         ScrollView {
             VStack(alignment: .leading, spacing: Space.xxl) {
                 notices
-                if library.data.library.isEmpty { welcome } else {
-                    VStack(spacing: Space.m) { shortcuts; quickPicks }.padding(.horizontal, Space.margin)
-                }
-                VibeBox().padding(.horizontal, Space.margin)
-                shelf("Recently Played", library.data.history, all: .history)
-                madeForYou
-                found("New from Your Artists", app.discovery.releases)
-                if !library.data.playlists.isEmpty { playlists }
-                topSongs
-                found("Popular Playlists", app.charts.playlists)
-                found("Top Albums", app.charts.albums)
-                shelf("Recently Added", library.data.library, all: .songs)
+                ForEach(blocks, id: \.self) { view(of: $0) }
             }
             .padding(.top, Space.s).padding(.bottom, Space.xxl)
         }
-        .navigationTitle("Home")
-        .toolbar { Button("Settings", systemImage: "gearshape") { app.open(.settings) } }
+        .navigationTitle(HomePerson.greeting(hour: Calendar.current.component(.hour, from: Date())))
+        .toolbar {
+            // Someone new has the large import card instead.
+            if !blocks.contains(.welcome) {
+                ToolbarItem(placement: .topBarTrailing) { Button("Import Playlist", systemImage: "square.and.arrow.down") { app.openImport() } }
+            }
+            ToolbarItem(placement: .topBarTrailing) { Button("Settings", systemImage: "gearshape") { app.open(.settings) } }
+        }
         .task { await app.loadCharts() }
         .task(id: library.data.library.count) { app.discovery.load(app) }
     }
 
-    @ViewBuilder private var madeForYou: some View {
-        let mixes = [app.discovery.fresh].compactMap { $0 } + app.discovery.mixes
-        if !mixes.isEmpty {
-            VStack(alignment: .leading, spacing: Space.xs) {
-                ShelfTitle(title: "Made for You")
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: Space.l) { ForEach(mixes) { mix in MixCard(mix: mix) } }
-                        .padding(.horizontal, Space.margin)
-                }
+    @ViewBuilder private func view(of block: HomePerson.Block) -> some View {
+        switch block {
+        case .welcome: welcome
+        case .quickPicks: quickPicks.padding(.horizontal, Space.margin)
+        case .recent: shelf("Recently Played", library.data.history, all: .history)
+        case .madeForYou: madeForYou
+        case .releases: found("New from Your Artists", app.discovery.releases)
+        case .topSongs: topSongs
+        case .popularPlaylists: found("Popular Playlists", app.charts.playlists)
+        case .topAlbums: found("Top Albums", app.charts.albums)
+        case .vibe: VibeBox().padding(.horizontal, Space.margin)
+        }
+    }
+
+    private var madeForYou: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            ShelfTitle(title: "Made for You")
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: Space.l) { ForEach(mixes) { mix in MixCard(mix: mix) } }
+                    .padding(.horizontal, Space.margin)
             }
         }
     }
 
-    /// Playlists one tap away, in two columns.
-    @ViewBuilder private var quickPicks: some View {
-        let liked = library.liked, lists = library.pinnedFirst.prefix(liked.isEmpty ? 4 : 3)
-        if !lists.isEmpty {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: Space.s)], spacing: Space.s) {
-                if !liked.isEmpty {
-                    QuickPick(title: "Liked", open: { app.open(.liked) }) {
-                        Image(systemName: "heart.fill").font(.title3).foregroundStyle(Color.white)
-                            .frame(width: 56, height: 56)
-                            .background(LinearGradient(colors: [.dj, .accent], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    }
+    /// Liked and the playlists this person is most likely to want, one tap away in two columns.
+    private var quickPicks: some View {
+        let hasLiked = !library.liked.isEmpty
+        let lists = HomePerson.picks(from: library.data.playlists, songs: library.data.songs, limit: hasLiked ? 5 : 6)
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: Space.s)], spacing: Space.s) {
+            if hasLiked {
+                QuickPick(title: "Liked", open: { app.open(.liked) }) {
+                    Image(systemName: "heart.fill").font(.title3).foregroundStyle(Color.white)
+                        .frame(width: 56, height: 56)
+                        .background(LinearGradient(colors: [.dj, .accent], startPoint: .topLeading, endPoint: .bottomTrailing))
                 }
-                ForEach(lists) { p in
-                    QuickPick(title: p.name, open: { app.open(.playlist(p.id)) }) { Cover(songs: library.songs(Array(p.songIDs.prefix(4))), picture: p.cover, width: 56) }
-                }
+            }
+            ForEach(lists) { p in
+                QuickPick(title: p.name, open: { app.open(.playlist(p.id)) }) { Cover(songs: library.songs(Array(p.songIDs.prefix(4))), picture: p.cover, width: 56) }
             }
         }
     }
@@ -111,22 +127,6 @@ struct HomeView: View {
         .padding(.horizontal, Space.margin)
     }
 
-    private var shortcuts: some View {
-        AdaptiveRow {
-            Tile(title: "Import Playlist", detail: "Spotify, SoundCloud, Musi and more", symbol: "square.and.arrow.down", color: .accent) { app.openImport() }
-            Tile(title: app.dj == .running ? "Auto DJ Is On" : "Auto DJ", detail: djDetail, symbol: "dial.medium", color: .dj) { app.tab = .dj }
-        }
-    }
-    private var djDetail: String {
-        switch app.dj {
-        case .running: return app.currentSection?.name ?? "Playing your queue first"
-        case .reviewing: return "Your set is ready to start"
-        case .off:
-            let on = library.data.sections.filter(\.isOn)
-            return on.isEmpty ? "Turn on a section to plan a set" : "Plan a \(spokenLength(Double(on.reduce(0) { $0 + $1.minutes }) * 60)) set"
-        }
-    }
-
     /// Reads only the songs it shows, however large the library is.
     @ViewBuilder private func shelf(_ title: String, _ ids: [String], all: AppModel.Route) -> some View {
         let songs = library.songs(Array(ids.prefix(12)))
@@ -147,31 +147,6 @@ struct HomeView: View {
         let known = ids.filter { library.song($0) != nil }
         app.play(known, startingAt: known.firstIndex(of: song.id) ?? 0)
     }
-
-    private var playlists: some View {
-        VStack(alignment: .leading, spacing: Space.xs) {
-            ShelfTitle(title: "Playlists") { app.tab = .library }
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: Space.l) {
-                    ForEach(library.pinnedFirst.prefix(12)) { p in PlaylistCard(playlist: p) }
-                }
-                .padding(.horizontal, Space.margin)
-            }
-        }
-    }
-}
-
-/// Side by side when the text is small enough, stacked when it isn't.
-private struct AdaptiveRow<Content: View>: View {
-    @ViewBuilder let content: Content
-    @Environment(\.dynamicTypeSize) private var typeSize
-    var body: some View {
-        if typeSize.isAccessibilitySize {
-            VStack(spacing: Space.m) { content }
-        } else {
-            HStack(spacing: Space.m) { content }.fixedSize(horizontal: false, vertical: true)   // both as tall as the taller one
-        }
-    }
 }
 
 private struct Tile: View {
@@ -183,9 +158,7 @@ private struct Tile: View {
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: Space.m) {
-                // Symbols differ in height. This one sets the height, so titles in neighbouring tiles line up.
-                Image(systemName: "square.and.arrow.down").hidden()
-                    .overlay { Image(systemName: symbol) }
+                Image(systemName: symbol)
                     .font(.title2.weight(.medium)).foregroundStyle(color)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
@@ -337,24 +310,6 @@ private struct MixCard: View {
         }
         .buttonStyle(PressStyle())
         .accessibilityLabel("\(mix.title), \(mix.detail)")
-    }
-}
-
-private struct PlaylistCard: View {
-    let playlist: Playlist
-    @Environment(AppModel.self) private var app
-    @Environment(Library.self) private var library
-    @ScaledMetric(relativeTo: .subheadline) private var scaled: CGFloat = 152
-
-    var body: some View {
-        let width = min(scaled, 240)
-        Button { app.open(.playlist(playlist.id)) } label: {
-            Card(title: playlist.name, detail: countOfSongs(playlist.songIDs.count), width: width) {
-                Cover(songs: library.songs(Array(playlist.songIDs.prefix(4))), picture: playlist.cover, width: width)
-            }
-        }
-        .buttonStyle(PressStyle())
-        .accessibilityLabel("\(playlist.name), \(countOfSongs(playlist.songIDs.count))")
     }
 }
 

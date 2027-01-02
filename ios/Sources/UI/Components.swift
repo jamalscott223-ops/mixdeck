@@ -301,6 +301,40 @@ struct BigButtonStyle: ButtonStyle {
     }
 }
 
+/// The large button beside or below the main one.
+struct QuietButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.headline).multilineTextAlignment(.center)
+            .foregroundStyle(.accent)
+            .padding(.vertical, 14).padding(.horizontal, Space.margin).frame(maxWidth: .infinity)
+            .background(Color(uiColor: .tertiarySystemFill), in: .rect(cornerRadius: 14))
+            .contentShape(.rect)
+            .opacity(enabled ? configuration.isPressed ? 0.75 : 1 : 0.4)
+    }
+}
+
+/// Shuffle, on or off. The dot shows that it is on without relying on the colour.
+struct ShuffleButton: View {
+    @Environment(AppModel.self) private var app
+    var body: some View {
+        let isOn = app.isShuffled
+        Button { app.toggleShuffle() } label: {
+            Image(systemName: "shuffle")
+                .foregroundStyle(isOn ? AnyShapeStyle(Color.green) : AnyShapeStyle(.secondary))
+                .controlTarget()
+                .overlay(alignment: .bottom) {
+                    if isOn { Circle().fill(Color.green).frame(width: 5, height: 5).padding(.bottom, 3) }
+                }
+        }
+        .buttonStyle(.plain)
+        .disabled(!isOn && app.queue.upNext.count < 2)
+        .accessibilityLabel("Shuffle").accessibilityValue(isOn ? "On" : "Off")
+        .sensoryFeedback(.selection, trigger: isOn)
+    }
+}
+
 /// The two buttons at the top of any list of songs.
 struct PlayShuffle: View {
     let ids: [String]
@@ -316,13 +350,7 @@ struct PlayShuffle: View {
         Button { app.play(ids) } label: { Label("Play", systemImage: "play.fill") }.buttonStyle(BigButtonStyle())
     }
     private var shuffle: some View {
-        Button { app.play(ids, shuffled: true) } label: {
-            Label("Shuffle", systemImage: "shuffle").font(.headline).foregroundStyle(.accent)
-                .padding(.vertical, 14).padding(.horizontal, Space.margin).frame(maxWidth: .infinity)
-                .background(Color(uiColor: .tertiarySystemFill), in: .rect(cornerRadius: 14))
-        }
-        .buttonStyle(PressStyle())
-        .opacity(ids.isEmpty ? 0.4 : 1)
+        Button { app.play(ids, shuffled: true) } label: { Label("Shuffle", systemImage: "shuffle") }.buttonStyle(QuietButtonStyle())
     }
 }
 

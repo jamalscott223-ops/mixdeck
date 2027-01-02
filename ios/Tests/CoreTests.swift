@@ -157,6 +157,107 @@ final class QueueTests: XCTestCase {
         q.drop(songID: "b")
         XCTAssertEqual(q.items.map(\.songID), ["a", "b", "a"])
     }
+
+    // MARK: Shuffle
+
+    private func names(_ items: [QueueItem]) -> [String] { items.map(\.songID) }
+
+    func testShuffleCanBeTurnedOnAndOff() {
+        var q = PlayQueue()
+        q.play(["a", "b", "c", "d", "e"], startingAt: 1)
+        let before = q
+        q.shuffle { $0.reversed() }
+        XCTAssertTrue(q.isShuffled)
+        XCTAssertEqual(names(q.items), ["a", "b", "e", "d", "c"])
+        XCTAssertEqual(q.current?.songID, "b")
+        q.unshuffle()
+        XCTAssertEqual(q, before)
+        q.unshuffle()
+        XCTAssertEqual(q, before, "Off twice changes nothing")
+    }
+
+    func testUnshufflingLeavesOutWhatPlayedOrWasRemoved() {
+        var q = PlayQueue()
+        q.play(["a", "b", "c", "d", "e", "f"])
+        q.shuffle { $0.reversed() }
+        q.advance(automatic: true)
+        q.advance(automatic: true)
+        q.drop(songID: "c")
+        XCTAssertEqual(names(q.items), ["a", "f", "e", "d", "b"])
+        q.unshuffle()
+        XCTAssertEqual(names(q.items), ["a", "f", "e", "b", "d"])
+        XCTAssertEqual(q.current?.songID, "e")
+    }
+
+    func testUnshufflingKeepsAddedSongs() {
+        var q = PlayQueue()
+        q.play(["a", "b", "c", "d"])
+        q.append([QueueItem(songID: "pick", djSection: DJMix.mark)])
+        q.shuffle { $0.reversed() }
+        XCTAssertEqual(names(q.upNext), ["d", "c", "b", "pick"], "Auto DJ's songs stay last")
+        q.playNext(["soon", "sooner"])
+        q.enqueue([QueueItem(songID: "later")])
+        q.append([QueueItem(songID: "pick 2", djSection: DJMix.mark)])
+        q.unshuffle()
+        XCTAssertEqual(names(q.upNext), ["soon", "sooner", "b", "c", "d", "later", "pick", "pick 2"])
+    }
+
+    func testShuffledListRemembersItsOrder() {
+        var q = PlayQueue()
+        q.play(["a", "b", "c", "d"], shuffledBy: { $0.reversed() })
+        XCTAssertEqual(names(q.items), ["d", "c", "b", "a"])
+        XCTAssertEqual(q.current?.songID, "d")
+        q.unshuffle()
+        XCTAssertEqual(names(q.items), ["d", "a", "b", "c"])
+        q.shuffle { $0.reversed() }
+        q.play(["x", "y"])
+        XCTAssertFalse(q.isShuffled, "A new list starts in order")
+        q.play([], shuffledBy: { $0.reversed() })
+        XCTAssertNil(q.current)
+    }
+
+    func testShuffleIsSavedAndOldQueuesStillOpen() throws {
+        var q = PlayQueue()
+        q.play(["a", "b", "c"])
+        q.shuffle { $0.reversed() }
+        var again = try JSONDecoder().decode(PlayQueue.self, from: JSONEncoder().encode(q))
+        XCTAssertEqual(again, q)
+        again.unshuffle()
+        XCTAssertEqual(names(again.items), ["a", "b", "c"])
+        let old = #"{"items":[{"id":"\#(UUID().uuidString)","songID":"a"},{"id":"\#(UUID().uuidString)","songID":"b"}],"index":1,"repeatMode":"all"}"#
+        let opened = try JSONDecoder().decode(PlayQueue.self, from: Data(old.utf8))
+        XCTAssertFalse(opened.isShuffled)
+        XCTAssertEqual(opened.current?.songID, "b")
+        XCTAssertEqual(opened.repeatMode, .all)
+    }
+}
+
+final class HomeTests: XCTestCase {
+    func testHomeFitsThePerson() {
+        XCTAssertEqual(HomePerson().blocks, [.welcome, .topSongs, .popularPlaylists, .topAlbums, .vibe])
+        let started = HomePerson(hasMusic: true, hasPicks: true, hasHistory: true, plays: 3)
+        XCTAssertEqual(started.blocks, [.quickPicks, .recent, .topSongs, .popularPlaylists, .vibe])
+        var regular = HomePerson(hasMusic: true, hasPicks: true, hasHistory: true, hasMixes: true, hasReleases: true, plays: 500)
+        XCTAssertEqual(regular.blocks, [.quickPicks, .recent, .madeForYou, .releases, .vibe])
+        regular.hasReleases = false
+        XCTAssertEqual(regular.blocks, [.quickPicks, .recent, .madeForYou, .vibe], "No charts for someone with their own music")
+    }
+
+    func testQuickPicksArePinnedThenMostPlayed() {
+        var songs = ["a": Song(id: "a", title: "A", artist: ""), "b": Song(id: "b", title: "B", artist: "")]
+        songs["b"]?.playCount = 9
+        var pinned = Playlist(name: "Pinned", songIDs: ["a"])
+        pinned.isPinned = true
+        let lists = [Playlist(name: "Empty"), Playlist(name: "Quiet", songIDs: ["a"]), Playlist(name: "Also Quiet", songIDs: ["a"]),
+                     Playlist(name: "Loud", songIDs: ["a", "b"]), pinned]
+        XCTAssertEqual(HomePerson.picks(from: lists, songs: songs, limit: 6).map(\.name), ["Pinned", "Loud", "Quiet", "Also Quiet"])
+        XCTAssertEqual(HomePerson.picks(from: lists, songs: songs, limit: 2).map(\.name), ["Pinned", "Loud"])
+    }
+
+    func testGreeting() {
+        XCTAssertEqual([0, 5, 11, 12, 17, 18, 23].map { HomePerson.greeting(hour: $0) },
+                       ["Good evening", "Good morning", "Good morning", "Good afternoon", "Good afternoon", "Good evening", "Good evening"])
+    }
 }
 
 final class MainColorTests: XCTestCase {

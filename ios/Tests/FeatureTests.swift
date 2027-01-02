@@ -515,7 +515,7 @@ final class ImportTests: XCTestCase {
         let planned = app.plan.flatMap(\.items).compactMap { app.library.song($0.songID) }
         XCTAssertTrue(planned.contains(where: \.isFromElsewhere) && planned.contains { !$0.isFromElsewhere }, "A set mixes both services")
         app.startSet()
-        app.shuffleQueue()
+        app.toggleShuffle()
         app.play(app.library.playlist(first)?.songIDs ?? [], shuffled: true)
         for _ in 0..<20 { app.skip() }
         XCTAssertEqual(app.queue.items.count, 2000)
@@ -1022,9 +1022,38 @@ final class NewFeatureTests: XCTestCase {
         app.undoLast()
         XCTAssertEqual(app.queue.upNext.map(\.songID), ["s5"])
         app.play(["s0", "s1", "s2"])
-        app.shuffleQueue()
-        app.undoLast()
-        XCTAssertEqual(app.queue.items.map(\.songID), ["s0", "s1", "s2"])
+        XCTAssertNil(app.undo)
+    }
+
+    func testShuffleIsASwitch() {
+        let app = makeApp(songs: 30)
+        let ids = app.library.data.library
+        app.play(ids)
+        XCTAssertFalse(app.isShuffled)
+        app.toggleShuffle()
+        XCTAssertTrue(app.isShuffled)
+        XCTAssertEqual(app.currentSong?.id, "s0")
+        XCTAssertNotEqual(app.queue.items.map(\.songID), ids)
+        app.toggleShuffle()
+        XCTAssertFalse(app.isShuffled)
+        XCTAssertEqual(app.queue.items.map(\.songID), ids)
+
+        app.play(ids, shuffled: true)
+        XCTAssertTrue(app.isShuffled)
+        let now = app.currentSong?.id
+        app.toggleShuffle()
+        XCTAssertEqual(app.currentSong?.id, now, "The song that is on carries on")
+        XCTAssertEqual(app.queue.upNext.map(\.songID), ids.filter { $0 != now })
+        app.toggleShuffle()
+        app.play(ids)
+        XCTAssertFalse(app.isShuffled, "A new list starts in order")
+    }
+
+    func testImportOpensInPlaylists() {
+        let app = makeApp(songs: 0)
+        app.openImport()
+        XCTAssertEqual(app.tab, .playlists)
+        XCTAssertEqual(app.paths[.playlists], [.importStart])
     }
 
     func testAddedSongsCanBeTakenBack() {
@@ -1062,7 +1091,6 @@ final class NewFeatureTests: XCTestCase {
         XCTAssertFalse(library.data.playlists[1].isPinned)
         XCTAssertEqual(library.folders, ["Gym"])
         library.createPlaylist("Newer")
-        XCTAssertEqual(library.pinnedFirst.first?.name, "Mine")
         let saved = try JSONDecoder().decode(Snapshot.self, from: JSONEncoder().encode(library.data))
         XCTAssertEqual(saved.playlists, library.data.playlists)
         // A playlist saved by an older version has none of these.

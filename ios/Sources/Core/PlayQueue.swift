@@ -5,8 +5,12 @@ struct PlayQueue: Codable, Equatable {
     private(set) var items: [QueueItem] = []
     private(set) var index: Int?
     var repeatMode: RepeatMode = .off
+    /// The order from before the shuffle, so it can be put back. Nil while shuffle is off.
+    private var unshuffled: [UUID]?
 
-    enum CodingKeys: String, CodingKey { case items, index, repeatMode }
+    enum CodingKeys: String, CodingKey { case items, index, repeatMode, unshuffled }
+
+    var isShuffled: Bool { unshuffled != nil }
 
     var current: QueueItem? { index.flatMap { items.indices.contains($0) ? items[$0] : nil } }
     var upNext: [QueueItem] { index.map { Array(items.dropFirst($0 + 1)) } ?? items }
@@ -14,6 +18,37 @@ struct PlayQueue: Codable, Equatable {
     mutating func play(_ songIDs: [String], startingAt start: Int = 0) {
         items = songIDs.map { QueueItem(songID: $0) }
         index = items.isEmpty ? nil : min(max(0, start), items.count - 1)
+        unshuffled = nil
+    }
+
+    /// Plays a list in the order `mix` gives it, and remembers its own order.
+    mutating func play(_ songIDs: [String], shuffledBy mix: ([QueueItem]) -> [QueueItem]) {
+        play(songIDs)
+        unshuffled = items.map(\.id)
+        items = mix(items)
+    }
+
+    /// Mixes up what is next. Songs Auto DJ chose stay behind the user's own.
+    mutating func shuffle(_ mix: ([QueueItem]) -> [QueueItem]) {
+        let next = upNext
+        let own = next.filter { $0.djSection != DJMix.mark }, picks = next.filter { $0.djSection == DJMix.mark }
+        unshuffled = items.map(\.id)
+        replaceUpNext(mix(own) + picks)
+    }
+
+    /// Puts what is left back in its own order. Songs added since then stay first when they were to play next, and otherwise
+    /// follow the list. Only what is still next is moved, so nothing that played or was removed comes back.
+    mutating func unshuffle() {
+        guard let order = unshuffled else { return }
+        unshuffled = nil
+        let place = Dictionary(order.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        let next = upNext
+        let own = next.filter { $0.djSection != DJMix.mark }, picks = next.filter { $0.djSection == DJMix.mark }
+        let first = Array(own.prefix { place[$0.id] == nil })
+        let rest = Array(own.dropFirst(first.count))
+        let known = rest.filter { place[$0.id] != nil }.sorted { (place[$0.id] ?? 0) < (place[$1.id] ?? 0) }
+        let added = rest.filter { place[$0.id] == nil }
+        replaceUpNext(first + known + added + picks)
     }
 
     mutating func playNext(_ songIDs: [String]) { insertNext(songIDs.map { QueueItem(songID: $0) }) }
@@ -97,6 +132,7 @@ extension PlayQueue {
         let saved: Int = r.value(.index, or: 0)
         index = items.isEmpty ? nil : min(max(0, saved), items.count - 1)
         repeatMode = r.value(.repeatMode, or: .off)
+        unshuffled = r.list(.unshuffled)
     }
 }
 
